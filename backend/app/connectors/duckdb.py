@@ -1,9 +1,34 @@
 import os
+import re
 
 import duckdb
 import pandas as pd
 
 from .base import BaseConnector
+
+# Defense in depth on top of the engine-level lock below: a statement must be a single SELECT
+# (optionally with a CTE), and may not call the functions that touch files or the network.
+_ALLOWED_START = re.compile(r"^\s*(SELECT|WITH)\b", re.IGNORECASE)
+_BLOCKED = re.compile(
+    r"\b(read_[a-z_]+|glob|copy|attach|detach|install|load|export|import|pragma|set|call|"
+    r"create|drop|alter|insert|update|delete|truncate|checkpoint|vacuum|http_[a-z_]+|"
+    r"parquet_[a-z_]+|sniff_csv|iceberg_[a-z_]+|delta_scan|query_table|query)\s*\(?",
+    re.IGNORECASE,
+)
+
+
+def check_select_only(sql: str) -> None:
+    """Raise ValueError unless `sql` is one read-only SELECT/WITH statement."""
+    body = sql.strip().rstrip(";")
+    if ";" in body:
+        raise ValueError("Multiple statements are not permitted")
+    if not _ALLOWED_START.match(body):
+        raise ValueError("Only SELECT queries are permitted")
+    # Ignore string literals so a value like 'copy of report' isn't a false positive.
+    without_strings = re.sub(r"'(?:[^']|'')*'", "''", body)
+    match = _BLOCKED.search(without_strings)
+    if match:
+        raise ValueError(f"'{match.group(1)}' is not permitted. Only SELECT queries are allowed.")
 
 
 class DuckDBConnector(BaseConnector):
@@ -40,14 +65,14 @@ class DuckDBConnector(BaseConnector):
                 f"shown there."
             )
         self.connection = duckdb.connect(path, read_only=True)
-
-    def load_csv(self, file_path: str, table_name: str = "data") -> None:
-        """Load CSV directly — no pandas needed, much faster"""
-        self.connection.execute(
-            f"CREATE TABLE {table_name} AS SELECT * FROM read_csv_auto('{file_path}')"
-        )
+        # The real control: with external access off, DuckDB cannot read or write any other file
+        # (read_csv('/etc/passwd'), COPY ... TO, glob, ATTACH) or reach the network, and the
+        # configuration is then locked so a query cannot turn it back on.
+        self.connection.execute("SET enable_external_access=false")
+        self.connection.execute("SET lock_configuration=true")
 
     def execute_query(self, sql: str) -> pd.DataFrame:
+        check_select_only(sql)
         return self.connection.execute(sql).df()
 
     def get_schema(self) -> dict:

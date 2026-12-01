@@ -287,3 +287,40 @@ class TestUserManagement:
         with pytest.raises(HTTPException) as exc:
             await auth_api.list_users(_user=None)
         assert exc.value.status_code == 404
+
+
+class TestOidcAccountLinking:
+    """SSO must not silently take over a password account that registered the email first."""
+
+    def _claims(self, monkeypatch, email="victim@example.com"):
+        monkeypatch.setattr(
+            auth_api.oidc,
+            "handle_callback",
+            lambda code, state: {"email": email, "name": "Victim", "sub": "sub-1"},
+        )
+
+    @pytest.mark.asyncio
+    async def test_sso_login_to_a_local_account_is_refused_by_default(self, stores, monkeypatch):
+        make_local_user(stores, email="victim@example.com", password="attacker-chosen")
+        self._claims(monkeypatch)
+        with pytest.raises(HTTPException) as exc:
+            await auth_api.oidc_callback("c", "s", FakeRequest(), Response())
+        assert exc.value.status_code == 409
+        assert stores["audit"].list_recent()[0]["action"] == "login_failed"
+
+    @pytest.mark.asyncio
+    async def test_linking_is_possible_when_the_operator_opts_in(self, stores, monkeypatch):
+        make_local_user(stores, email="victim@example.com")
+        self._claims(monkeypatch)
+        monkeypatch.setattr(auth_api.settings, "oidc_link_existing_accounts", True)
+        resp = Response()
+        await auth_api.oidc_callback("c", "s", FakeRequest(), resp)
+        assert SESSION_COOKIE_NAME in resp.headers.get("set-cookie", "")
+
+    @pytest.mark.asyncio
+    async def test_new_and_existing_sso_accounts_still_sign_in(self, stores, monkeypatch):
+        self._claims(monkeypatch, email="new@example.com")
+        for _ in range(2):  # first call creates the account, second reuses it
+            resp = Response()
+            await auth_api.oidc_callback("c", "s", FakeRequest(), resp)
+            assert SESSION_COOKIE_NAME in resp.headers.get("set-cookie", "")

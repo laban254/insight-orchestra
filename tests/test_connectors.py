@@ -233,3 +233,73 @@ class TestReadOnlyEnforcement:
             database="db",
             port=3306,
         )
+
+
+class TestDuckDBHardening:
+    """Generated SQL must not be able to read server files or change settings."""
+
+    @pytest.fixture
+    def db(self, tmp_path):
+        import duckdb
+        from app.connectors.duckdb import DuckDBConnector
+
+        path = tmp_path / "t.duckdb"
+        con = duckdb.connect(str(path))
+        con.execute("CREATE TABLE sales AS SELECT 1 AS id, 'copy of report' AS note")
+        con.close()
+        c = DuckDBConnector()
+        c.connect(str(path))
+        yield c
+        c.disconnect()
+
+    def test_plain_select_and_cte_work(self, db):
+        assert len(db.execute_query("SELECT * FROM sales")) == 1
+        assert len(db.execute_query("WITH x AS (SELECT * FROM sales) SELECT * FROM x")) == 1
+
+    def test_string_literal_containing_a_keyword_is_not_a_false_positive(self, db):
+        assert len(db.execute_query("SELECT * FROM sales WHERE note = 'copy of report'")) == 1
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM read_csv_auto('/etc/passwd')",
+            "SELECT * FROM read_text('/etc/hostname')",
+            "SELECT * FROM glob('/*')",
+            "COPY sales TO '/tmp/leak.csv'",
+            "ATTACH '/tmp/other.db'",
+            "SET enable_external_access=true",
+            "SELECT 1; DROP TABLE sales",
+            "PRAGMA database_list",
+        ],
+    )
+    def test_file_and_config_access_is_refused(self, db, sql):
+        with pytest.raises(Exception):
+            db.execute_query(sql)
+
+    def test_engine_level_lock_holds_even_if_the_text_check_were_bypassed(self, db):
+        """The text check is defense in depth; this is the real control."""
+        with pytest.raises(Exception, match="(?i)permission|disabled|configuration"):
+            db.connection.execute("SELECT * FROM read_csv_auto('/etc/passwd')")
+        with pytest.raises(Exception):
+            db.connection.execute("SET enable_external_access=true")
+
+
+class TestCredentialMasking:
+    @pytest.mark.parametrize(
+        "cls_path",
+        ["app.connectors.postgresql.PostgreSQLConnector", "app.connectors.mysql.MySQLConnector"],
+    )
+    @pytest.mark.parametrize(
+        "conn,secret",
+        [
+            ("postgresql://alice:s3cr3t@db:5432/app", "s3cr3t"),
+            ("mysql://alice:p@ss:word@db:3306/app", "p@ss:word"),
+            ("postgresql://db/app?user=a&password=hunter2", "hunter2"),
+        ],
+    )
+    def test_password_never_appears(self, cls_path, conn, secret):
+        import importlib
+
+        mod, name = cls_path.rsplit(".", 1)
+        masked = getattr(importlib.import_module(mod), name)()._mask_credentials(conn)
+        assert secret not in masked and "****" in masked

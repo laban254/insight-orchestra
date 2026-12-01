@@ -116,3 +116,13 @@ class TestRateLimitMiddleware:
 
         clock["t"] += 61  # past the 60s fixed window
         assert client.post("/process").status_code == 200
+
+
+def test_buckets_match_api_v1_prefixed_paths():
+    """Regression: limits matched /process and /nlq but real routes live under /api/v1."""
+    from app.rate_limit import _bucket_for
+
+    assert _bucket_for("/api/v1/process/abc")[0] == "process"
+    assert _bucket_for("/api/v1/nlq")[0] == "nlq"
+    assert _bucket_for("/process/abc")[0] == "process"
+    assert _bucket_for("/api/v1/datasets")[0] == "default"

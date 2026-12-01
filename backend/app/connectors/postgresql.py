@@ -27,7 +27,9 @@ class PostgreSQLConnector(BaseConnector):
     def _mask_credentials(self, connection_string: str) -> str:
         """Mask credentials in connection string for logging."""
         # Mask password in connection string
-        return re.sub(r"(password=)[^&]+", r"\1****", connection_string)
+        masked = re.sub(r"(password=)[^&\s]+", r"\1****", connection_string, flags=re.IGNORECASE)
+        # URL form: scheme://user:password@host — the password may itself contain ':' or '@'
+        return re.sub(r"(://[^:/@\s]*:)[^/\s]*(@)", r"\1****\2", masked)
 
     def connect(self, connection_string: str) -> None:
         """

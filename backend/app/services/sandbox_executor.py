@@ -4,14 +4,22 @@ Sandbox Executor - Safe code execution for generated Python.
 This module provides:
 - AST-based safety analysis (replaces fragile string matching)
 - RestrictedPython-based sandbox for safe execution
-- ThreadPoolExecutor timeout (works correctly in worker threads)
+- Process isolation: generated code runs in a short-lived child process with a
+  scrubbed environment (no API keys), OS resource limits and a hard kill on timeout
+- Import allowlist (not a denylist)
 - Output capture (stdout, stderr)
 """
 
 import ast
 import concurrent.futures
 import io
+import json
 import logging
+import os
+import pickle
+import subprocess
+import sys
+import tempfile
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
@@ -90,6 +98,29 @@ class SandboxExecutor:
         "ssl",
     }
 
+    # Generated code may only import these top-level modules. An allowlist is the
+    # only sound choice: a denylist always misses something (posix, io, builtins,
+    # gc, inspect, ...). Everything pandas/plotly need internally is imported by
+    # those libraries themselves and is unaffected by this check.
+    ALLOWED_MODULES = {
+        "pandas",
+        "numpy",
+        "plotly",
+        "math",
+        "statistics",
+        "datetime",
+        "re",
+        "json",
+        "collections",
+        "itertools",
+        "functools",
+        "decimal",
+        "fractions",
+        "string",
+        "calendar",
+        "operator",
+    }
+
     BLOCKED_CALLS = {"eval", "exec", "compile", "open", "breakpoint", "__import__"}
 
     # pandas I/O and eval-alike methods — blocked regardless of receiver
@@ -138,6 +169,18 @@ class SandboxExecutor:
         "to_clipboard",
         "to_json",
         "to_string",
+        # numpy file I/O
+        "load",
+        "loadtxt",
+        "genfromtxt",
+        "fromfile",
+        "memmap",
+        "save",
+        "savetxt",
+        "savez",
+        "savez_compressed",
+        "tofile",
+        "fromregex",
     }
 
     BLOCKED_DUNDERS = {
@@ -204,12 +247,9 @@ class SandboxExecutor:
     def __init__(self, timeout_seconds: int = 30):
         self.timeout_seconds = timeout_seconds
         # One persistent pool so threads are reused across requests.
-        # NOTE: a wall-clock timeout on a thread cannot interrupt CPU-bound
-        # code (future.cancel() can't stop a running thread), and per-call
-        # memory cannot be capped while sharing this process. True isolation
-        # needs a subprocess with resource limits; deferred, since running
-        # one worker (see backend/Dockerfile) keeps a wedged query from
-        # starving the whole server.
+        # Used only inside the child process (see _execute_inprocess). The API
+        # server itself never runs generated code: execute() hands it to a
+        # subprocess that is killed on timeout and has CPU/memory/file limits.
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
     def _check_safety(self, code: str) -> tuple[bool, str]:
@@ -226,11 +266,13 @@ class SandboxExecutor:
             if isinstance(node, ast.Import | ast.ImportFrom):
                 for alias in getattr(node, "names", []):
                     module_root = alias.name.split(".")[0]
-                    if module_root in self.BLOCKED_MODULES:
+                    if module_root not in self.ALLOWED_MODULES:
                         return False, f"Import of '{module_root}' is not allowed"
-                if isinstance(node, ast.ImportFrom) and node.module:
-                    module_root = node.module.split(".")[0]
-                    if module_root in self.BLOCKED_MODULES:
+                if isinstance(node, ast.ImportFrom):
+                    if node.level:
+                        return False, "Relative imports are not allowed"
+                    module_root = (node.module or "").split(".")[0]
+                    if module_root not in self.ALLOWED_MODULES:
                         return False, f"Import from '{module_root}' is not allowed"
 
             # Block calls to dangerous builtins
@@ -305,11 +347,11 @@ class SandboxExecutor:
         # itself (the AST pass screens import statements too — this is the
         # runtime backstop).
         safe_builtins = dict(self.SAFE_BUILTINS)
-        _blocked = self.BLOCKED_MODULES
+        _allowed = self.ALLOWED_MODULES
 
         def _guarded_import(name, _globals=None, _locals=None, fromlist=(), level=0):
             root = name.split(".")[0]
-            if root in _blocked:
+            if level or root not in _allowed:
                 raise ImportError(f"import of '{root}' is not allowed")
             return __import__(name, _globals, _locals, fromlist, level)
 
@@ -348,7 +390,105 @@ class SandboxExecutor:
         return globals_dict
 
     def execute(self, code: str, df=None, **kwargs) -> ExecutionResult:
-        """Execute code in sandbox with AST safety check and thread-based timeout."""
+        """Validate code in this process, then run it in an isolated child process."""
+        start_time = time.time()
+
+        is_safe, error_msg = self._check_safety(code)
+        if not is_safe:
+            return ExecutionResult(
+                success=False,
+                error=f"Safety check failed: {error_msg}",
+                execution_time_ms=(time.time() - start_time) * 1000,
+            )
+        try:
+            compile_restricted(code, filename="<inline>", mode="exec")
+        except Exception as e:
+            return ExecutionResult(
+                success=False,
+                error=f"Compilation error: {str(e)}",
+                execution_time_ms=(time.time() - start_time) * 1000,
+            )
+        if os.environ.get("SANDBOX_INPROCESS") == "1":  # tests / unsupported platforms only
+            return self._execute_inprocess(code, df, **kwargs)
+        return self._execute_isolated(code, df, start_time)
+
+    def _execute_isolated(self, code: str, df, start_time: float) -> ExecutionResult:
+        worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_worker.py")
+        backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        payload = pickle.dumps({"code": code, "df": df, "timeout": self.timeout_seconds})
+        # Scrubbed environment: no API keys, tokens or connection strings reach the child.
+        env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "OMP_NUM_THREADS": "1"}
+        for passthrough in ("SANDBOX_MAX_MEMORY_MB", "SYSTEMROOT"):
+            if passthrough in os.environ:
+                env[passthrough] = os.environ[passthrough]
+
+        def elapsed() -> float:
+            return (time.time() - start_time) * 1000
+
+        with tempfile.TemporaryDirectory(prefix="io-sandbox-") as workdir:
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-B", worker, backend_dir],
+                    input=payload,
+                    capture_output=True,
+                    timeout=self.timeout_seconds,
+                    env=env,
+                    cwd=workdir,
+                )
+            except subprocess.TimeoutExpired:
+                return ExecutionResult(
+                    success=False,
+                    error=f"Execution timed out after {self.timeout_seconds}s",
+                    execution_time_ms=elapsed(),
+                )
+
+        if proc.returncode != 0 and not proc.stdout.strip():
+            reason = "exceeded a resource limit" if proc.returncode < 0 else "worker crashed"
+            logger.warning("sandbox worker failed rc=%s: %s", proc.returncode, proc.stderr[-500:])
+            return ExecutionResult(
+                success=False, error=f"Execution {reason}", execution_time_ms=elapsed()
+            )
+        try:
+            msg = json.loads(proc.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+            result = self._decode(msg["result"])
+        except Exception as e:  # noqa: BLE001
+            logger.warning("sandbox protocol error: %s", e)
+            return ExecutionResult(
+                success=False,
+                error="Execution produced an unreadable result",
+                execution_time_ms=elapsed(),
+            )
+        return ExecutionResult(
+            success=bool(msg.get("success")),
+            output=msg.get("output", ""),
+            error=msg.get("error", ""),
+            result=result,
+            execution_time_ms=elapsed(),
+        )
+
+    @staticmethod
+    def _decode(enc: dict) -> Any:
+        """Rebuild a result from the worker's tagged JSON (never from pickle)."""
+        tag = enc.get("t")
+        val = enc.get("v")
+        if tag == "df":
+            import pandas as pd
+
+            return pd.read_json(io.StringIO(val), orient="split")
+        if tag == "series":
+            import pandas as pd
+
+            return pd.read_json(io.StringIO(val), orient="split", typ="series")
+        if tag == "fig":
+            import plotly.io as pio
+
+            return pio.from_json(val)
+        if tag in ("json", "str"):
+            return val
+        return None
+
+    def _execute_inprocess(self, code: str, df=None, **kwargs) -> ExecutionResult:
+        """Run code in THIS process. Called by the sandbox worker child, not the API server."""
         start_time = time.time()
 
         is_safe, error_msg = self._check_safety(code)
