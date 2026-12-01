@@ -36,8 +36,10 @@ def _apply_limits(timeout_s: int) -> None:
         if limit is not None:
             try:
                 resource.setrlimit(limit, (value, value))
-            except (ValueError, OSError):
-                pass
+            except (ValueError, OSError) as e:
+                # Some platforms/containers refuse a particular limit. Keep going (the parent's
+                # hard timeout still applies) but say so: a silently missing limit is a weaker sandbox.
+                print(f"sandbox: could not apply {name}: {e}", file=sys.stderr)
 
 
 def _encode(obj):
