@@ -36,6 +36,9 @@ def _age(path, seconds_ago):
 class TestExpiredReap:
     def test_sweep_reaps_an_idle_dataset(self, registry, tmp_path, monkeypatch):
         monkeypatch.setattr(retention.settings, "dataset_ttl_seconds", 100)
+        # The registry is process-wide; datasets left behind by earlier tests
+        # would also be reaped and inflate the count, so clear them first.
+        registry.reap_expired(100)
         path = tmp_path / "old.csv"
         path.write_text("a\n1\n")
         dataset_id = registry.register(str(path), name="old.csv")
