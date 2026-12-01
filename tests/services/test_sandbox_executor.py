@@ -308,11 +308,15 @@ class TestSandboxIsolation:
         assert result.success is False
 
     def test_result_types_round_trip(self, executor, sample_dataframe):
-        r = executor.execute("result = df.groupby('department')['salary'].mean().reset_index()", sample_dataframe)
+        r = executor.execute(
+            "result = df.groupby('department')['salary'].mean().reset_index()", sample_dataframe
+        )
         assert r.success and list(r.result.columns) == ["department", "salary"]
         r = executor.execute("result = df['salary'].describe()", sample_dataframe)
         assert r.success and float(r.result["max"]) == 85000
-        r = executor.execute("result = {'n': len(df), 'avg': float(df['age'].mean())}", sample_dataframe)
+        r = executor.execute(
+            "result = {'n': len(df), 'avg': float(df['age'].mean())}", sample_dataframe
+        )
         assert r.success and r.result["n"] == 4
         r = executor.execute(
             "import plotly.express as px\nresult = px.bar(df, x='name', y='age')", sample_dataframe

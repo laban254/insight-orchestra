@@ -214,3 +214,29 @@ class TestHandleCallback:
 
         with pytest.raises(OIDCError, match="email"):
             handle_callback("code123", state)
+
+
+@pytest.mark.parametrize("flag", [False, "false"])
+def test_unverified_email_claim_rejected(monkeypatch, flag):
+    configure(monkeypatch)
+    state = create_login_state()
+    id_token, jwks = make_signed_id_token(
+        oidc_module.settings.oidc_issuer,
+        oidc_module.settings.oidc_client_id,
+        {"email_verified": flag},
+    )
+    monkeypatch.setattr(
+        oidc_module._discovery,
+        "metadata",
+        lambda: {
+            "issuer": oidc_module.settings.oidc_issuer,
+            "token_endpoint": "https://idp.example.com/token",
+        },
+    )
+    monkeypatch.setattr(oidc_module._discovery, "jwks", lambda: jwks)
+    fake_response = MagicMock(status_code=200)
+    fake_response.json.return_value = {"id_token": id_token}
+    monkeypatch.setattr(oidc_module.requests, "post", lambda *a, **k: fake_response)
+
+    with pytest.raises(OIDCError, match="verified"):
+        handle_callback("code123", state)

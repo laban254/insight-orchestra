@@ -443,9 +443,7 @@ class SandboxExecutor:
                 )
 
         if proc.returncode != 0 and not proc.stdout.strip():
-            reason = (
-                "exceeded a resource limit" if proc.returncode < 0 else "worker crashed"
-            )
+            reason = "exceeded a resource limit" if proc.returncode < 0 else "worker crashed"
             logger.warning("sandbox worker failed rc=%s: %s", proc.returncode, proc.stderr[-500:])
             return ExecutionResult(
                 success=False, error=f"Execution {reason}", execution_time_ms=elapsed()
@@ -456,7 +454,9 @@ class SandboxExecutor:
         except Exception as e:  # noqa: BLE001
             logger.warning("sandbox protocol error: %s", e)
             return ExecutionResult(
-                success=False, error="Execution produced an unreadable result", execution_time_ms=elapsed()
+                success=False,
+                error="Execution produced an unreadable result",
+                execution_time_ms=elapsed(),
             )
         return ExecutionResult(
             success=bool(msg.get("success")),

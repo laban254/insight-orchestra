@@ -197,6 +197,21 @@ async def oidc_callback(code: str, state: str, request: Request, response: Respo
         # can promote them from there.
         role = Role.ADMIN if _users.count() == 0 else Role.MEMBER
         user = _users.create(email=email, name=claims["name"], role=role, auth_provider="oidc")
+    elif user["auth_provider"] != "oidc" and not settings.oidc_link_existing_accounts:
+        # A password account already owns this email. Linking by email alone would let whoever
+        # registered it first (no email verification at sign-up) share the account with the
+        # real owner, so refuse and make linking an explicit operator decision.
+        _audit.record(
+            "login_failed",
+            actor_email=user["email"],
+            detail={"provider": "oidc", "reason": "email belongs to a local account"},
+            ip_address=_client_ip(request),
+        )
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists and uses a password. "
+            "Ask an administrator to link it (OIDC_LINK_EXISTING_ACCOUNTS) or sign in with your password.",
+        )
 
     if not user["is_active"]:
         raise HTTPException(status_code=403, detail="This account has been deactivated.")

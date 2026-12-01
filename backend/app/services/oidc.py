@@ -178,4 +178,12 @@ def handle_callback(code: str, state: str) -> dict:
     if not email:
         raise OIDCError("The identity provider did not return an email claim.")
 
+    # An IdP that says the address is NOT verified must not be able to claim it here. Providers
+    # that omit the claim entirely (some self-hosted ones) are accepted, as before.
+    if (
+        claims.get("email_verified") is False
+        or str(claims.get("email_verified")).lower() == "false"
+    ):
+        raise OIDCError("The identity provider has not verified this email address.")
+
     return {"email": email, "name": claims.get("name") or email, "sub": claims.get("sub")}

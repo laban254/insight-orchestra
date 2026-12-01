@@ -118,6 +118,11 @@ class Settings(BaseSettings):
     oidc_client_id: str = Field("", alias="OIDC_CLIENT_ID")
     oidc_client_secret: str = Field("", alias="OIDC_CLIENT_SECRET")
     oidc_redirect_uri: str = Field("", alias="OIDC_REDIRECT_URI")
+    # By default an SSO login may only sign in to an account that was itself created via SSO.
+    # Otherwise anyone could pre-register a victim's email with a password (sign-up does not
+    # verify email) and share the account once the victim signs in via SSO. Set true only if
+    # you trust every local account's email (e.g. sign-up is off and an admin created them).
+    oidc_link_existing_accounts: bool = Field(False, alias="OIDC_LINK_EXISTING_ACCOUNTS")
 
     # API keys for headless (non-browser) callers, once auth is enabled.
     api_key_ttl_seconds: int = Field(0, alias="API_KEY_TTL_SECONDS")  # 0 = no expiry

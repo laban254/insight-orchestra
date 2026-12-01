@@ -164,3 +164,73 @@ class TestExportCharts:
         md = export_api.export_service.to_markdown(export_api._build_session("sid-1"))
         assert "## Visualisations" in md
         assert "Sales by region?" in md
+
+
+def _user(uid, role="member"):
+    return {
+        "id": uid,
+        "email": f"{uid}@x.io",
+        "name": uid,
+        "role": role,
+        "password_hash": None,
+        "auth_provider": "local",
+        "created_at": 0.0,
+        "is_active": True,
+    }
+
+
+class TestWorkspaceOwnership:
+    """With auth on, a member sees and changes only their own workspaces."""
+
+    @pytest.mark.asyncio
+    async def test_members_are_isolated_and_probing_gets_404(self, store):
+        alice, bob = _user("alice"), _user("bob")
+        await workspaces_api.upsert_workspace("a-ws", _payload("Alice data"), alice)
+        await workspaces_api.upsert_workspace("b-ws", _payload("Bob data"), bob)
+
+        listed = await workspaces_api.list_workspaces(alice)
+        assert [w["id"] for w in listed["workspaces"]] == ["a-ws"]
+        assert all("ownerId" not in w for w in listed["workspaces"])
+
+        for call in (
+            workspaces_api.get_workspace("b-ws", alice),
+            workspaces_api.upsert_workspace("b-ws", _payload("hijack"), alice),
+            workspaces_api.delete_workspace("b-ws", alice),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await call
+            assert exc.value.status_code == 404
+        assert (await workspaces_api.get_workspace("b-ws", bob))["datasetName"] == "Bob data"
+
+    @pytest.mark.asyncio
+    async def test_admin_sees_everything_and_ownerless_legacy_records_are_admin_only(self, store):
+        admin = _user("root", role="admin")
+        await workspaces_api.upsert_workspace("a-ws", _payload(), _user("alice"))
+        store.upsert(
+            {
+                "id": "legacy",
+                "datasetName": "Old",
+                "datasetId": "",
+                "createdAt": 1,
+                "updatedAt": 1,
+                "state": {},
+            }
+        )  # saved before ownership existed
+
+        assert {w["id"] for w in (await workspaces_api.list_workspaces(admin))["workspaces"]} == {
+            "a-ws",
+            "legacy",
+        }
+        assert [
+            w["id"] for w in (await workspaces_api.list_workspaces(_user("alice")))["workspaces"]
+        ] == ["a-ws"]
+        with pytest.raises(HTTPException):
+            await workspaces_api.get_workspace("legacy", _user("alice"))
+
+    @pytest.mark.asyncio
+    async def test_owner_is_preserved_when_an_admin_edits(self, store):
+        await workspaces_api.upsert_workspace("a-ws", _payload(), _user("alice"))
+        await workspaces_api.upsert_workspace(
+            "a-ws", _payload("Edited"), _user("root", role="admin")
+        )
+        assert store.get("a-ws")["ownerId"] == "alice"
