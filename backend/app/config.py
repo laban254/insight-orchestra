@@ -107,11 +107,11 @@ class Settings(BaseSettings):
     admin_password: str = Field("", alias="ADMIN_PASSWORD")
     auth_session_ttl_seconds: int = Field(30 * 24 * 3600, alias="AUTH_SESSION_TTL_SECONDS")
 
-    # Self-serve sign-up (email + password). On by default once auth is enabled
-    # so a fresh deployment is usable without an admin provisioning every
-    # account; set ALLOW_SIGNUP=false to make it invite-only (admin-created).
+    # Self-serve sign-up (email + password). Off by default: enabling auth on an
+    # internet-reachable host must not let strangers create accounts. Admins add
+    # users via POST /api/v1/auth/users; set ALLOW_SIGNUP=true for open sign-up.
     # New accounts start as `member`. No effect while AUTH_ENABLED=false.
-    allow_signup: bool = Field(True, alias="ALLOW_SIGNUP")
+    allow_signup: bool = Field(False, alias="ALLOW_SIGNUP")
 
     # SSO (OIDC). SAML is intentionally not supported yet — see PLAN.md.
     oidc_issuer: str = Field("", alias="OIDC_ISSUER")

@@ -27,8 +27,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 COPY . .
 
-# Create uploads directory
-RUN mkdir -p uploads
+# Run as an unprivileged user (uid 1000 matches the usual host user, so the
+# bind-mounted ./backend/uploads stays writable). The container used to run as root.
+RUN useradd --create-home --uid 1000 appuser \
+    && mkdir -p uploads /home/appuser/uploads \
+    && chown -R appuser:appuser /app /home/appuser
+USER appuser
 
 # Expose port
 EXPOSE 8000

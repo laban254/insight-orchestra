@@ -108,8 +108,8 @@ with open('test.txt', 'w') as f:
         """Test that long-running code times out."""
         executor = SandboxExecutor(timeout_seconds=1)
         code = """
-import time
-time.sleep(10)
+while True:
+    pass
 result = 1
 """
         result = executor.execute(code, pd.DataFrame({"a": [1, 2, 3]}))
@@ -252,3 +252,69 @@ result = fig is not None
         )
         assert result.success is False
         assert calls["n"] == 3
+
+
+class TestSandboxIsolation:
+    """The process-isolation and allowlist guarantees."""
+
+    @pytest.fixture
+    def executor(self):
+        return SandboxExecutor(timeout_seconds=10)
+
+    @pytest.mark.parametrize("mod", ["posix", "io", "builtins", "gc", "inspect", "time", "types"])
+    def test_modules_outside_the_allowlist_are_rejected(self, executor, sample_dataframe, mod):
+        result = executor.execute(f"import {mod}\nresult = 1", sample_dataframe)
+        assert result.success is False
+        assert "not allowed" in result.error
+
+    def test_relative_import_rejected(self, executor, sample_dataframe):
+        assert executor.execute("from . import x\nresult = 1", sample_dataframe).success is False
+
+    def test_numpy_file_io_blocked(self, executor, sample_dataframe):
+        code = "import numpy as np\nresult = np.loadtxt('/etc/passwd', dtype=str)"
+        assert executor.execute(code, sample_dataframe).success is False
+
+    def test_runs_in_a_separate_process_without_secrets(self, monkeypatch, sample_dataframe):
+        """Worker env is scrubbed: API keys in the server env never reach generated code."""
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-should-not-leak")
+        from app.services import sandbox_executor as mod
+
+        seen = {}
+        real_run = mod.subprocess.run
+
+        def spy(*a, **kw):
+            seen["env"] = kw["env"]
+            seen["argv"] = a[0]
+            return real_run(*a, **kw)
+
+        monkeypatch.setattr(mod.subprocess, "run", spy)
+        result = SandboxExecutor(timeout_seconds=10).execute("result = len(df)", sample_dataframe)
+        assert result.success and result.result == 4
+        assert "OPENAI_API_KEY" not in seen["env"]
+        assert "-I" in seen["argv"]
+
+    def test_cpu_bound_loop_is_killed(self):
+        import time
+
+        t0 = time.time()
+        result = SandboxExecutor(timeout_seconds=1).execute("while True:\n    pass", None)
+        assert result.success is False and "timed out" in result.error.lower()
+        assert time.time() - t0 < 8
+
+    def test_memory_bomb_is_contained(self, monkeypatch, sample_dataframe):
+        monkeypatch.setenv("SANDBOX_MAX_MEMORY_MB", "1024")
+        code = "x = [0] * (10 ** 10)\nresult = len(x)"
+        result = SandboxExecutor(timeout_seconds=10).execute(code, sample_dataframe)
+        assert result.success is False
+
+    def test_result_types_round_trip(self, executor, sample_dataframe):
+        r = executor.execute("result = df.groupby('department')['salary'].mean().reset_index()", sample_dataframe)
+        assert r.success and list(r.result.columns) == ["department", "salary"]
+        r = executor.execute("result = df['salary'].describe()", sample_dataframe)
+        assert r.success and float(r.result["max"]) == 85000
+        r = executor.execute("result = {'n': len(df), 'avg': float(df['age'].mean())}", sample_dataframe)
+        assert r.success and r.result["n"] == 4
+        r = executor.execute(
+            "import plotly.express as px\nresult = px.bar(df, x='name', y='age')", sample_dataframe
+        )
+        assert r.success and r.result.data[0].type == "bar"

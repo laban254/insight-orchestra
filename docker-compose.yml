@@ -15,7 +15,9 @@ services:
     image: ghcr.io/laban254/insight-orchestra-backend:${IO_IMAGE_TAG:-latest}
     logging: *default-logging
     ports:
-      - "8000:8000"
+      # Loopback by default: the API has no auth until AUTH_ENABLED=true. To expose on a LAN,
+      # set IO_BIND_ADDR=0.0.0.0 AND enable auth (see docs/SETUP.md).
+      - "${IO_BIND_ADDR:-127.0.0.1}:8000:8000"
     env_file:
       - ./backend/.env
     environment:
@@ -48,7 +50,7 @@ services:
     image: ghcr.io/laban254/insight-orchestra-frontend:${IO_IMAGE_TAG:-latest}
     logging: *default-logging
     ports:
-      - "8501:8501"
+      - "${IO_BIND_ADDR:-127.0.0.1}:8501:8501"
     environment:
       - FRONTEND_PORT=8501
       # The URL the *browser* uses to reach the backend — so it must be
@@ -65,7 +67,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     ports:
-      - "11435:11434"
+      - "127.0.0.1:11435:11434"
     volumes:
       - ollama_data:/root/.ollama
     logging: *default-logging

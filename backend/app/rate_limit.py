@@ -23,7 +23,14 @@ _WINDOW_SECONDS = 60.0
 _EXEMPT_PATHS = {"/health"}
 
 
+_API_PREFIX = "/api/v1"
+
+
 def _bucket_for(path: str) -> tuple[str, int]:
+    # Routes are mounted under /api/v1, so strip it before matching; matching the
+    # bare "/process" and "/nlq" previously meant these limits never applied.
+    if path.startswith(_API_PREFIX):
+        path = path[len(_API_PREFIX) :]
     if path.startswith("/process"):
         return "process", settings.rate_limit_process_per_minute
     if path.startswith("/nlq"):
