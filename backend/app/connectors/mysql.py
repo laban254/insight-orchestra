@@ -28,7 +28,9 @@ class MySQLConnector(BaseConnector):
     def _mask_credentials(self, connection_string: str) -> str:
         """Mask credentials in connection string for logging."""
         # Mask password in connection string
-        return re.sub(r":([^@]+)@", r":****@", connection_string)
+        # The password may contain '@' or ':'; mask everything between "user:" and the last '@'.
+        masked = re.sub(r"(password=)[^&\s]+", r"\1****", connection_string, flags=re.IGNORECASE)
+        return re.sub(r"(://[^:/@\s]*:)[^/\s]*(@)", r"\1****\2", masked)
 
     def connect(self, connection_string: str) -> None:
         """
