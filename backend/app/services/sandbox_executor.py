@@ -1,25 +1,49 @@
 """
-Sandbox Executor - Safe code execution for generated Python.
+Sandbox Executor - run LLM-generated pandas/plotly code with defense in depth.
 
-This module provides:
-- AST-based safety analysis (replaces fragile string matching)
-- RestrictedPython-based sandbox for safe execution
-- ThreadPoolExecutor timeout (works correctly in worker threads)
-- Output capture (stdout, stderr)
+Layers (none of them alone is a security boundary):
+
+1. Static checks on the syntax tree: an import *allowlist*, blocked attribute
+   names (file/process/network helpers and the escape-hatch modules reachable
+   from pandas/numpy/plotly), blocked builtins, no dunder access.
+2. RestrictedPython compilation and a restricted builtins table.
+3. Process isolation: the code runs in a short-lived child process with a
+   scrubbed environment (no API keys), a CPU limit, an address-space limit,
+   a file-size limit, and a wall-clock timeout that kills the whole process
+   group. A runaway or malicious snippet can no longer wedge the API server,
+   and the child never unpickles anything: results come back as JSON only.
+
+Not covered: network access from the child is not blocked (the backend needs
+egress for LLM calls). For untrusted multi-user deployments, also run the
+backend container with a restrictive egress policy and as a non-root user.
 """
 
 import ast
-import concurrent.futures
+import ctypes
 import io
+import json
 import logging
+import os
+import pickle
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from RestrictedPython import compile_restricted
+from RestrictedPython.PrintCollector import PrintCollector
 
 logger = logging.getLogger(__name__)
+
+# Child results are small JSON documents; refuse anything absurd.
+MAX_OUTPUT_BYTES = 50 * 1024 * 1024
+DEFAULT_MEMORY_LIMIT_MB = 2048
 
 
 @dataclass
@@ -45,15 +69,78 @@ class ExecutionResult:
 
 
 class SandboxExecutor:
-    """
-    Safe Python code executor using RestrictedPython.
+    """Executes generated code in an isolated child process (see module docstring)."""
 
-    Features:
-    - AST-based safety analysis (not bypassable via string obfuscation)
-    - Restricted imports (no os, sys, subprocess, etc.)
-    - ThreadPoolExecutor timeout (safe in worker threads, unlike SIGALRM)
-    - Output capture
-    """
+    # Imports generated code may use. Everything else is refused, including
+    # stdlib modules that give file, process or interpreter access (builtins,
+    # io, posix, ctypes, ...), which a denylist inevitably misses.
+    ALLOWED_IMPORT_ROOTS = {
+        "pandas",
+        "numpy",
+        "plotly",
+        "scipy",
+        "statsmodels",
+        "math",
+        "statistics",
+        "datetime",
+        "calendar",
+        "re",
+        "json",
+        "collections",
+        "itertools",
+        "functools",
+        "operator",
+        "typing",
+        "decimal",
+        "fractions",
+        "numbers",
+        "string",
+        "textwrap",
+        "bisect",
+        "heapq",
+        "random",
+    }
+
+    # Attribute names refused anywhere in the code. These are the routes from the
+    # allowed libraries back to files, processes and the interpreter
+    # (e.g. pandas.io.common.os, numpy.ctypeslib, plotly figure writers).
+    BLOCKED_ATTRIBUTES = {
+        "io",
+        "os",
+        "sys",
+        "subprocess",
+        "builtins",
+        "posix",
+        "nt",
+        "compat",
+        "testing",
+        "util",
+        "ctypeslib",
+        "f2py",
+        "distutils",
+        "load",
+        "loads",
+        "loadtxt",
+        "genfromtxt",
+        "fromfile",
+        "fromregex",
+        "memmap",
+        "DataSource",
+        "save",
+        "savez",
+        "savez_compressed",
+        "savetxt",
+        "tofile",
+        "system",
+        "popen",
+        "import_module",
+        "write_html",
+        "write_image",
+        "write_images",
+        "write_json",
+        "show",
+        "style",
+    }
 
     BLOCKED_MODULES = {
         "os",
@@ -201,16 +288,30 @@ class SandboxExecutor:
         "zip": zip,
     }
 
-    def __init__(self, timeout_seconds: int = 30):
+    def __init__(
+        self,
+        timeout_seconds: int = 30,
+        memory_limit_mb: int | None = None,
+    ):
         self.timeout_seconds = timeout_seconds
-        # One persistent pool so threads are reused across requests.
-        # NOTE: a wall-clock timeout on a thread cannot interrupt CPU-bound
-        # code (future.cancel() can't stop a running thread), and per-call
-        # memory cannot be capped while sharing this process. True isolation
-        # needs a subprocess with resource limits; deferred, since running
-        # one worker (see backend/Dockerfile) keeps a wedged query from
-        # starving the whole server.
-        self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        if memory_limit_mb is None:
+            try:
+                memory_limit_mb = int(
+                    os.environ.get("SANDBOX_MEMORY_LIMIT_MB", DEFAULT_MEMORY_LIMIT_MB)
+                )
+            except ValueError:
+                memory_limit_mb = DEFAULT_MEMORY_LIMIT_MB
+        self.memory_limit_mb = memory_limit_mb
+        _harden_parent_process()
+
+    # ------------------------------------------------------------------ checks
+
+    @classmethod
+    def _import_allowed(cls, dotted: str) -> bool:
+        parts = dotted.split(".")
+        if parts[0] not in cls.ALLOWED_IMPORT_ROOTS:
+            return False
+        return not any(p in cls.BLOCKED_ATTRIBUTES or p.startswith("_") for p in parts)
 
     def _check_safety(self, code: str) -> tuple[bool, str]:
         """
@@ -222,49 +323,37 @@ class SandboxExecutor:
             return False, f"Syntax error: {e}"
 
         for node in ast.walk(tree):
-            # Block dangerous imports
-            if isinstance(node, ast.Import | ast.ImportFrom):
-                for alias in getattr(node, "names", []):
-                    module_root = alias.name.split(".")[0]
-                    if module_root in self.BLOCKED_MODULES:
-                        return False, f"Import of '{module_root}' is not allowed"
-                if isinstance(node, ast.ImportFrom) and node.module:
-                    module_root = node.module.split(".")[0]
-                    if module_root in self.BLOCKED_MODULES:
-                        return False, f"Import from '{module_root}' is not allowed"
+            # Imports: allowlist only
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if not self._import_allowed(alias.name):
+                        return False, f"Import of '{alias.name.split('.')[0]}' is not allowed"
+            if isinstance(node, ast.ImportFrom):
+                if node.level or not node.module or not self._import_allowed(node.module):
+                    root = (node.module or "relative").split(".")[0]
+                    return False, f"Import from '{root}' is not allowed"
+                for alias in node.names:
+                    if (
+                        alias.name == "*"
+                        or alias.name in self.BLOCKED_ATTRIBUTES
+                        or alias.name.startswith("_")
+                    ):
+                        return False, f"Import of '{alias.name}' is not allowed"
 
             # Block calls to dangerous builtins
             if isinstance(node, ast.Call):
                 func = node.func
                 if isinstance(func, ast.Name) and func.id in self.BLOCKED_CALLS:
                     return False, f"Call to '{func.id}' is not allowed"
-                # Block attribute calls like os.system, subprocess.run
-                if isinstance(func, ast.Attribute):
-                    if isinstance(func.value, ast.Name):
-                        full = f"{func.value.id}.{func.attr}"
-                        dangerous = {
-                            "os.system",
-                            "os.popen",
-                            "os.execve",
-                            "os.execvp",
-                            "subprocess.call",
-                            "subprocess.run",
-                            "subprocess.Popen",
-                            "socket.socket",
-                            "pickle.loads",
-                            "pickle.load",
-                            "yaml.load",
-                            "marshal.loads",
-                        }
-                        if full in dangerous:
-                            return False, f"Call to '{full}' is not allowed"
 
-            # Block access to dangerous dunder attributes
+            # Block access to dangerous attributes
             if isinstance(node, ast.Attribute):
-                if node.attr in self.BLOCKED_DUNDERS:
+                if node.attr in self.BLOCKED_DUNDERS or node.attr.startswith("__"):
                     return False, f"Access to '{node.attr}' is not allowed"
                 if node.attr in self.BLOCKED_METHOD_NAMES:
                     return False, f"Call to '.{node.attr}(...)' is not allowed"
+                if node.attr in self.BLOCKED_ATTRIBUTES:
+                    return False, f"Access to '.{node.attr}' is not allowed"
 
             # Block Name access to dangerous builtins not in safe set
             if isinstance(node, ast.Name) and node.id in self.BLOCKED_CALLS:
@@ -276,47 +365,43 @@ class SandboxExecutor:
     def _create_globals(self, df=None, **additional_globals) -> dict[str, Any]:
         """Create restricted globals dictionary."""
         try:
-            from RestrictedPython.Guards import (
+            from RestrictedPython.Guards import (  # type: ignore[attr-defined]
                 guarded_iter_unpack_sequence,
                 safe_iter,
                 safer_getattr,
             )
         except Exception:
+            # RestrictedPython releases differ in which guards they export.
 
-            def safe_iter(obj):
+            def safe_iter(obj):  # type: ignore[misc]
                 return iter(obj)
 
-            def guarded_iter_unpack_sequence(seq, count=None):
+            def guarded_iter_unpack_sequence(seq, count=None):  # type: ignore[misc]
                 return seq
 
-            def safer_getattr(obj, name, *args):
-                # Fallback guard (RestrictedPython absent): block access to
-                # underscore-prefixed names, which is the route to __class__ /
-                # __globals__ and the classic sandbox escape.
+            def safer_getattr(obj, name, *args):  # type: ignore[misc]
+                # Block underscore-prefixed names: the route to __class__ / __globals__.
                 if not isinstance(name, str):
                     raise TypeError("attribute name must be a string")
                 if name.startswith("_"):
                     raise AttributeError(f"access to '{name}' is not allowed")
                 return getattr(obj, name, *args)
 
-        # Restricted builtins: a copy of the allowlist plus an import hook that
-        # honours the module denylist, so legitimate `import plotly.express`
-        # works while os/sys/subprocess/etc. are refused at the import machinery
-        # itself (the AST pass screens import statements too — this is the
-        # runtime backstop).
         safe_builtins = dict(self.SAFE_BUILTINS)
-        _blocked = self.BLOCKED_MODULES
+        cls = type(self)
 
         def _guarded_import(name, _globals=None, _locals=None, fromlist=(), level=0):
-            root = name.split(".")[0]
-            if root in _blocked:
-                raise ImportError(f"import of '{root}' is not allowed")
+            names = [name, *[f"{name}.{f}" for f in (fromlist or ()) if f != "*"]]
+            if level or not all(cls._import_allowed(n) for n in names):
+                raise ImportError(f"import of '{name.split('.')[0]}' is not allowed")
             return __import__(name, _globals, _locals, fromlist, level)
 
         safe_builtins["__import__"] = _guarded_import
 
-        globals_dict = {
-            "_print_": print,
+        globals_dict: dict[str, Any] = {
+            # RestrictedPython rewrites print() to use a collector; a bare print here made
+            # every generated print() fail with "'NoneType' ... '_call_print'".
+            "_print_": PrintCollector,
             "_getattr_": safer_getattr,
             "_iter_": safe_iter,
             "_iter_unpack_sequence_": guarded_iter_unpack_sequence,
@@ -325,9 +410,7 @@ class SandboxExecutor:
             "_getitem_": lambda obj, index: obj.__getitem__(index),
             "_getiter_": safe_iter,
             "_globals_": {},
-            # Correct key: with the misnamed "_builtins_" Python silently
-            # injected the *real* builtins and the allowlist never applied.
-            # "__builtins__" is what exec actually reads.
+            # "__builtins__" is the key exec actually reads.
             "__builtins__": safe_builtins,
         }
 
@@ -347,10 +430,12 @@ class SandboxExecutor:
         globals_dict.update(additional_globals)
         return globals_dict
 
-    def execute(self, code: str, df=None, **kwargs) -> ExecutionResult:
-        """Execute code in sandbox with AST safety check and thread-based timeout."""
-        start_time = time.time()
+    # --------------------------------------------------------------- execution
 
+    def _execute_in_process(self, code: str, df=None, **kwargs) -> ExecutionResult:
+        """Run `code` in THIS process. Only called inside the isolated child
+        (see sandbox_worker.py); everything else goes through execute()."""
+        start_time = time.time()
         is_safe, error_msg = self._check_safety(code)
         if not is_safe:
             return ExecutionResult(
@@ -358,7 +443,6 @@ class SandboxExecutor:
                 error=f"Safety check failed: {error_msg}",
                 execution_time_ms=(time.time() - start_time) * 1000,
             )
-
         try:
             byte_code = compile_restricted(code, filename="<inline>", mode="exec")
         except Exception as e:
@@ -371,27 +455,16 @@ class SandboxExecutor:
         globals_dict = self._create_globals(df, **kwargs)
         stdout_capture = io.StringIO()
         stderr_capture = io.StringIO()
-
-        def _run():
+        try:
             with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
                 exec(byte_code, globals_dict)
-            return globals_dict.get("result", None)
-
-        future = self._executor.submit(_run)
-        try:
-            result = future.result(timeout=self.timeout_seconds)
+            collector = globals_dict.get("_print")
+            printed = "".join(getattr(collector, "txt", []) or [])
             return ExecutionResult(
                 success=True,
-                output=stdout_capture.getvalue(),
+                output=stdout_capture.getvalue() + printed,
                 error=stderr_capture.getvalue(),
-                result=result,
-                execution_time_ms=(time.time() - start_time) * 1000,
-            )
-        except concurrent.futures.TimeoutError:
-            future.cancel()
-            return ExecutionResult(
-                success=False,
-                error=f"Execution timed out after {self.timeout_seconds}s",
+                result=globals_dict.get("result", None),
                 execution_time_ms=(time.time() - start_time) * 1000,
             )
         except Exception as e:
@@ -400,6 +473,108 @@ class SandboxExecutor:
                 error=f"Execution error: {str(e)}",
                 execution_time_ms=(time.time() - start_time) * 1000,
             )
+
+    def _child_env(self) -> dict[str, str]:
+        """Minimal environment for the child: nothing from the parent's
+        environment (API keys, DB URLs, tokens) is passed on."""
+        backend_dir = str(Path(__file__).resolve().parents[2])
+        workdir_env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "PYTHONPATH": backend_dir,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "OPENBLAS_NUM_THREADS": "1",
+            "OMP_NUM_THREADS": "1",
+            "LANG": "C.UTF-8",
+        }
+        return workdir_env
+
+    def execute(self, code: str, df=None, **kwargs) -> ExecutionResult:
+        """Check the code, then run it in an isolated, resource-limited child process."""
+        start_time = time.time()
+
+        is_safe, error_msg = self._check_safety(code)
+        if not is_safe:
+            return ExecutionResult(
+                success=False,
+                error=f"Safety check failed: {error_msg}",
+                execution_time_ms=(time.time() - start_time) * 1000,
+            )
+        try:
+            compile_restricted(code, filename="<inline>", mode="exec")
+        except Exception as e:
+            return ExecutionResult(
+                success=False,
+                error=f"Compilation error: {str(e)}",
+                execution_time_ms=(time.time() - start_time) * 1000,
+            )
+
+        workdir = tempfile.mkdtemp(prefix="io-sandbox-")
+        try:
+            with open(os.path.join(workdir, "input.pkl"), "wb") as f:
+                # The child is trusted to read this (we wrote it); we never read pickle back.
+                pickle.dump(
+                    {"code": code, "df": df, "kwargs": kwargs}, f, protocol=pickle.HIGHEST_PROTOCOL
+                )
+
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "app.services.sandbox_worker",
+                    workdir,
+                    str(self.memory_limit_mb),
+                    str(self.timeout_seconds),
+                ],
+                cwd=workdir,
+                env=self._child_env(),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+            try:
+                _, stderr = proc.communicate(timeout=self.timeout_seconds)
+            except subprocess.TimeoutExpired:
+                _kill_group(proc)
+                proc.communicate()
+                return ExecutionResult(
+                    success=False,
+                    error=f"Execution timed out after {self.timeout_seconds}s",
+                    execution_time_ms=(time.time() - start_time) * 1000,
+                )
+
+            out_path = os.path.join(workdir, "output.json")
+            if not os.path.exists(out_path):
+                tail = (stderr or b"").decode("utf-8", "replace").strip().splitlines()[-1:]
+                reason = _describe_exit(proc.returncode)
+                return ExecutionResult(
+                    success=False,
+                    error=f"Execution error: {reason}" + (f" ({tail[0]})" if tail else ""),
+                    execution_time_ms=(time.time() - start_time) * 1000,
+                )
+            if os.path.getsize(out_path) > MAX_OUTPUT_BYTES:
+                return ExecutionResult(
+                    success=False,
+                    error="Execution error: result is too large to return",
+                    execution_time_ms=(time.time() - start_time) * 1000,
+                )
+            with open(out_path, encoding="utf-8") as f:
+                data = json.load(f)
+            return ExecutionResult(
+                success=bool(data.get("success")),
+                output=data.get("output", ""),
+                error=data.get("error", ""),
+                result=decode_result(data.get("result")),
+                execution_time_ms=(time.time() - start_time) * 1000,
+            )
+        except Exception as e:
+            return ExecutionResult(
+                success=False,
+                error=f"Execution error: {str(e)}",
+                execution_time_ms=(time.time() - start_time) * 1000,
+            )
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
 
     def execute_with_retry(
         self, code: str, df=None, max_retries: int = 2, **kwargs
@@ -417,3 +592,69 @@ class SandboxExecutor:
         # The loop always runs at least once, so last_result is set here.
         assert last_result is not None
         return last_result
+
+
+# ------------------------------------------------------------------ helpers
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        proc.kill()
+
+
+def _describe_exit(returncode: int | None) -> str:
+    if returncode is None:
+        return "sandbox process did not finish"
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal {-returncode}"
+        if name == "SIGXCPU":
+            return "CPU time limit exceeded"
+        return f"sandbox process was terminated ({name}); possibly out of memory"
+    return f"sandbox process exited with code {returncode}"
+
+
+_parent_hardened = False
+
+
+def _harden_parent_process() -> None:
+    """Mark this process non-dumpable (Linux). That makes /proc/<pid>/environ and
+    /proc/<pid>/mem of the API server unreadable to its own child processes
+    (the child is dumpable again after exec), so generated code that somehow
+    got a file read still cannot lift API keys from the parent's environment.
+    Best effort; set SANDBOX_HARDEN_PARENT=0 to disable."""
+    global _parent_hardened
+    if _parent_hardened or os.environ.get("SANDBOX_HARDEN_PARENT") == "0":
+        return
+    _parent_hardened = True
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 4
+        except Exception:  # pragma: no cover - best effort
+            logger.debug("could not set PR_SET_DUMPABLE")
+
+
+def decode_result(enc: dict | None) -> Any:
+    """Rebuild a Python object from the JSON envelope the worker wrote."""
+    if not enc:
+        return None
+    kind = enc.get("kind")
+    value = enc.get("value")
+    if kind == "plotly":
+        import plotly.io as pio
+
+        return pio.from_json(value)
+    if kind in ("dataframe", "series"):
+        import pandas as pd
+
+        frame = pd.read_json(io.StringIO(value), orient="table")
+        if kind == "dataframe":
+            return frame
+        series = frame.iloc[:, 0]
+        series.name = enc.get("name")
+        return series
+    return value

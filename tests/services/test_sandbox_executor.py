@@ -108,9 +108,8 @@ with open('test.txt', 'w') as f:
         """Test that long-running code times out."""
         executor = SandboxExecutor(timeout_seconds=1)
         code = """
-import time
-time.sleep(10)
-result = 1
+while True:
+    pass
 """
         result = executor.execute(code, pd.DataFrame({"a": [1, 2, 3]}))
 
