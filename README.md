@@ -10,11 +10,11 @@
   A self-hosted AI data analyst. Point it at a file or a database and a pipeline of specialist
   agents cleans the data, forms evidence-backed hypotheses, debates them, and charts what matters
   — then answers your follow-ups in plain English.<br/>
-  <strong>Your data never leaves your machine.</strong>
+  <strong>Self-hosted. With Ollama, nothing leaves your machine.</strong>
 </p>
 
 <p align="center">
-  <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-100%25-00dffd?style=flat-square&labelColor=020713">
+  <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-yes-00dffd?style=flat-square&labelColor=020713">
   <img alt="Agents" src="https://img.shields.io/badge/agents-5-b085ff?style=flat-square&labelColor=020713">
   <img alt="Data sources" src="https://img.shields.io/badge/data%20sources-9-ff54f9?style=flat-square&labelColor=020713">
   <img alt="LLM providers" src="https://img.shields.io/badge/LLM%20providers-4-10d39a?style=flat-square&labelColor=020713">
@@ -63,9 +63,9 @@
 
 ## What is Insight Orchestra?
 
-Insight Orchestra is an **open-source AI data analyst you can self-host** — think Julius AI or ChatGPT's data analysis, but running on your own hardware, with your choice of LLM, where your data never leaves your machine. Upload a data file — CSV, TSV, Excel, JSON, or Parquet — or connect a PostgreSQL, MySQL, SQLite, or DuckDB database, and a multi-agent pipeline cleans the data, generates evidence-backed hypotheses, scores them in an LLM-refereed debate, and builds interactive Plotly charts. Then keep asking questions in plain English: an NLQ agent writes pandas code and executes it in a locked-down sandbox — or, for a connected database, writes and runs read-only SQL directly, joining across tables as needed.
+Insight Orchestra is an **open-source AI data analyst you can self-host** — think Julius AI or ChatGPT's data analysis, but running on your own hardware, with your choice of LLM. The app, your files and the code sandbox always stay on your machine; what the *model* sees depends on the provider you pick (see [Data privacy](#data-privacy)). Upload a data file — CSV, TSV, Excel, JSON, or Parquet — or connect a PostgreSQL, MySQL, SQLite, or DuckDB database, and a multi-agent pipeline cleans the data, generates evidence-backed hypotheses, scores them in an LLM-refereed debate, and builds interactive Plotly charts. Then keep asking questions in plain English: an NLQ agent writes pandas code and executes it in a locked-down sandbox — or, for a connected database, writes and runs read-only SQL directly, joining across tables as needed.
 
-It works with **your choice of LLM** — OpenAI, Anthropic, or DeepSeek in the cloud, or fully local and private with Ollama.
+It works with **your choice of LLM** — OpenAI, Anthropic, or DeepSeek in the cloud, or fully local with Ollama.
 
 ## Quick Start
 
@@ -133,6 +133,50 @@ The pipeline runs the moment you upload or select a dataset. Results — narrati
 
 Each stage streams real-time progress to the UI via SSE. See the [Agent Pipeline Guide](docs/AGENTS.md) for the full breakdown.
 
+## Data privacy
+
+| Provider | What leaves your machine |
+|---|---|
+| **Ollama** (local) | Nothing. Prompts go to the Ollama server you run. |
+| **OpenAI / Anthropic / DeepSeek** | Prompts built from your data: column names and types, descriptive statistics, correlations, the most frequent values of categorical columns, the schema of a connected database, and your questions. Check `backend/app/services/` for the exact prompts. The full file is not uploaded and generated code is executed locally, but values that appear in summaries do reach the provider and are subject to its retention policy. |
+
+Everywhere, regardless of provider: uploaded files, database connections and credentials stay on the server you run, generated code runs in a local sandbox with a scrubbed environment (no API keys). If your data cannot be summarised to a third party, use Ollama.
+
+## Engineering highlights
+
+- **Measured, not assumed.** A 50-question evaluation harness with hand-written ground truth and a failure taxonomy; see [Evaluation](#evaluation).
+- **The sandbox is red-teamed.** 43 Python and 36 SQL escape attempts run as tests on every change; building the suite found three real escapes, all fixed. See [docs/security/sandbox.md](docs/security/sandbox.md) for the threat model, including what it does not protect against.
+- **Honest scoring.** Provider errors abort a run instead of counting as wrong answers, scoring has no fuzzy percentage tolerance, and the judge that ranks hypotheses ships with a calibration kit instead of a claim ([docs/evals/judge-calibration](docs/evals/judge-calibration/)).
+- **Read-only by construction.** SQLite `mode=ro` plus an authorizer, DuckDB `enable_external_access=false`, read-only Postgres/MySQL sessions; keyword filters are only the error message.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Browser UI] -->|upload / connect| API[FastAPI backend]
+    API --> P[Pipeline: Janitor → Hypothesis Bot → Debate Manager → Viz Whiz → Summarizer]
+    API --> NLQ[NLQ agents: pandas / SQL]
+    P --> LLM[(LLM provider: Ollama, OpenAI, Anthropic, DeepSeek)]
+    NLQ --> LLM
+    NLQ -->|generated code| SB[Sandbox subprocess: AST check, RestrictedPython, limits]
+    NLQ -->|generated SQL| DB[(Read-only connectors: SQLite, DuckDB, Postgres, MySQL)]
+    SB --> DF[(In-memory dataset)]
+    API -->|SSE progress| U
+```
+
+## Evaluation
+
+The natural-language-to-data agent is scored on 50 questions (40 pandas, 10 SQL joins, 7 of them trick questions about fields that do not exist) against hand-written ground truth. Method and failure taxonomy: [docs/evals](docs/evals/README.md). Full report with annotated failures: [docs/evals/REPORT.md](docs/evals/REPORT.md).
+
+| Model | Accuracy | Answerable | Trick questions | Ran OK |
+|---|---|---|---|---|
+| `ollama:qwen2.5:1.5b` | 56% (28/50) | 65% | 0% | 93% |
+| OpenAI / Anthropic / DeepSeek | not yet run: `make eval EVAL_TARGETS=...` once keys are configured | | | |
+
+This is a deliberately small local model, so the number shows the harness separating failure kinds (9 hallucinated columns, 6 wrong aggregations, 5 wrong filters, 1 runtime error, 1 formatting slip, and it never declined a trick question), not how a production model performs. One run, temperature 0.1: a few points of difference is noise.
+
+The hypothesis **judge** (the Debate Manager scoring `confidence` and `business_value`) has an explicit rubric and a calibration kit: 31 hypotheses to label, and a script computing Spearman and Cohen's kappa against the judge. Agreement with human labels: **[FILL IN after labelling]**.
+
 ## Features
 
 - **Natural Language Queries** — the NLQ agent generates pandas code, executes it in the RestrictedPython sandbox, and returns results + optional Plotly charts
@@ -152,6 +196,8 @@ Each stage streams real-time progress to the UI via SSE. See the [Agent Pipeline
 | [Setup Guide](docs/SETUP.md) | Docker and local development setup, troubleshooting |
 | [Architecture](docs/ARCHITECTURE.md) | System design, component breakdown, data flow |
 | [Agent Pipeline](docs/AGENTS.md) | Deep dive into all five agents + the NLQ agent |
+| [Evaluation](docs/evals/README.md) | Eval method, failure taxonomy, results |
+| [Sandbox threat model](docs/security/sandbox.md) | What the sandbox defends against and what it does not |
 | [API Reference](docs/API_REFERENCE.md) | All REST endpoints with request/response examples |
 
 ## Roadmap

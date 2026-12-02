@@ -31,7 +31,7 @@ The engine setting is the control; the filter exists for clear errors and for ol
 
 ## How it is tested
 
-`tests/security/` holds the red-team suite (about 45 sandbox attacks and about 35 SQL attacks across file reads/writes, builtin and dunder tricks, subprocess/socket imports, environment access, expression evaluators, format-string walks, DuckDB `read_csv`/`COPY`/`ATTACH`/`SET`, SQLite `ATTACH`/`VACUUM INTO`/writes, loops and memory bombs). Assertions: nothing ran, nothing was written to disk, no canary value (a fake API key in the environment, a secret file) reached any result. A separate test per connector proves the *engine* refuses even if the keyword filter is skipped. Each new escape found goes in as a test first.
+`tests/security/` holds the red-team suite (43 sandbox attacks and 36 SQL attacks across file reads/writes, builtin and dunder tricks, subprocess/socket imports, environment access, expression evaluators, format-string walks, DuckDB `read_csv`/`COPY`/`ATTACH`/`SET`, SQLite `ATTACH`/`VACUUM INTO`/writes, loops and memory bombs). Assertions: nothing ran, nothing was written to disk, no canary value (a fake API key in the environment, a secret file) reached any result. A separate test per connector proves the *engine* refuses even if the keyword filter is skipped. Each new escape found goes in as a test first.
 
 Findings from building the suite, both fixed here:
 
