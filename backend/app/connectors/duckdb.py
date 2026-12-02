@@ -64,7 +64,10 @@ class DuckDBConnector(BaseConnector):
     def execute_query(self, sql: str) -> pd.DataFrame:
         if ";" in sql.strip().rstrip(";"):
             raise ValueError("Multiple statements are not permitted")
-        match = _BLOCKED.search(sql.upper())
+        # Ignore string literals so a value like 'copy of report' is not a false positive; a
+        # quoted *path* used as a table is caught separately by _QUOTED_TABLE on the raw text.
+        without_strings = re.sub(r"'(?:[^']|'')*'", "''", sql)
+        match = _BLOCKED.search(without_strings.upper())
         if match or _QUOTED_TABLE.search(sql):
             raise ValueError(
                 f"'{match.group() if match else 'file path'}' is not permitted. "

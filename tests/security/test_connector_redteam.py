@@ -136,3 +136,40 @@ def test_sqlite_engine_enforces_read_only_even_if_the_keyword_filter_is_skipped(
         conn.connection.execute(f"ATTACH '{tmp}/y.db' AS y")
     with pytest.raises(sqlite3.Error):
         conn.connection.execute("INSERT INTO t VALUES (9)")
+
+
+def test_duckdb_string_literal_with_a_keyword_is_not_a_false_positive(tmp_path):
+    path = tmp_path / "n.duckdb"
+    seed = duckdb.connect(str(path))
+    seed.execute("CREATE TABLE sales (note VARCHAR)")
+    seed.execute("INSERT INTO sales VALUES ('copy of report')")
+    seed.close()
+    conn = DuckDBConnector()
+    conn.connect(str(path))
+    try:
+        assert len(conn.execute_query("SELECT * FROM sales WHERE note = 'copy of report'")) == 1
+        # the literal stripping must not open a hole: the function call outside it is still caught
+        with pytest.raises(ValueError):
+            conn.execute_query("SELECT 'x', * FROM read_csv('/etc/passwd')")
+    finally:
+        conn.disconnect()
+
+
+@pytest.mark.parametrize(
+    "cls_path",
+    ["app.connectors.postgresql.PostgreSQLConnector", "app.connectors.mysql.MySQLConnector"],
+)
+@pytest.mark.parametrize(
+    ("conn", "secret"),
+    [
+        ("postgresql://alice:s3cr3t@db:5432/app", "s3cr3t"),
+        ("mysql://alice:p@ss:word@db:3306/app", "p@ss:word"),
+        ("postgresql://db/app?user=a&password=hunter2", "hunter2"),
+    ],
+)
+def test_connection_string_password_never_appears_when_masked(cls_path, conn, secret):
+    import importlib
+
+    mod, name = cls_path.rsplit(".", 1)
+    masked = getattr(importlib.import_module(mod), name)()._mask_credentials(conn)
+    assert secret not in masked and "****" in masked
