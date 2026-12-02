@@ -17,6 +17,7 @@ from .datasets import build_eval_db, load_dataset
 from .ground_truth import load_expected
 from .questions import QUESTIONS, EvalQuestion
 from .scoring import (
+    PROVIDER,
     TAXONOMY,
     Outcome,
     canonicalize,
@@ -26,6 +27,11 @@ from .scoring import (
 )
 
 NO_VALUE: dict[str, Any] = {"kind": "none", "value": None}
+MAX_CONSECUTIVE_PROVIDER_ERRORS = 3
+
+
+class ProviderUnavailable(RuntimeError):
+    """The provider kept failing (bad key, no balance, outage): the run would measure nothing."""
 
 
 def _has_value(canon: dict[str, Any]) -> bool:
@@ -121,12 +127,16 @@ def run_eval(
         connector = SQLiteConnector()
         connector.connect(str(build_eval_db(Path(base) / "eval.sqlite")))
 
-    records = []
+    records: list[dict[str, Any]] = []
+    streak = 0
     for q in questions:
         rec = run_question(q, llm, expected[q.id], sandbox, connector)
         records.append(rec)
         if on_result:
             on_result(rec)
+        streak = streak + 1 if rec["failure"] == PROVIDER else 0
+        if streak >= MAX_CONSECUTIVE_PROVIDER_ERRORS:
+            raise ProviderUnavailable(rec["failure_detail"])
     return records
 
 

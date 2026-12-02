@@ -19,7 +19,7 @@ from pathlib import Path
 from app.services.llm_service import LLMConfig, LLMProvider, LLMService
 
 from .questions import QUESTIONS
-from .runner import run_eval, summarise
+from .runner import ProviderUnavailable, run_eval, summarise
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO_ROOT / "docs" / "evals" / "results"
@@ -84,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         questions = questions[: args.limit]
 
     args.out.mkdir(parents=True, exist_ok=True)
+    failed: list[str] = []
     for target in args.target:
         llm = build_llm(target)
         print(f"== {target}: {len(questions)} questions", flush=True)
@@ -92,7 +93,14 @@ def main(argv: list[str] | None = None) -> int:
             mark = "ok " if rec["correct"] else "BAD"
             print(f"  {rec['id']} {mark} {rec['failure'] or ''}", flush=True)
 
-        records = run_eval(llm, questions, sandbox_timeout=args.sandbox_timeout, on_result=progress)
+        try:
+            records = run_eval(
+                llm, questions, sandbox_timeout=args.sandbox_timeout, on_result=progress
+            )
+        except ProviderUnavailable as exc:
+            print(f"   SKIPPED {target}: provider kept failing ({str(exc)[:160]})", flush=True)
+            failed.append(target)
+            continue
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         safe = re.sub(r"[^A-Za-z0-9._-]+", "_", target)
         path = args.out / f"{safe}__{stamp}.json"
@@ -115,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             f"cost ${s['cost_usd_total']}  -> {path.relative_to(REPO_ROOT)}",
             flush=True,
         )
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

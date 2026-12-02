@@ -7,6 +7,7 @@ from typing import Any
 import pandas as pd
 from google.adk import Agent
 
+from app.services.debate_rubric import SYSTEM_PROMPT as DEBATE_SYSTEM_PROMPT
 from app.services.llm_service import DataFrameSchema, LLMService
 from app.utils.log_utils import safe_log_value
 
@@ -482,29 +483,7 @@ class DebateManagerAgent(Agent):
         if self.llm is None:  # type: ignore[attr-defined]
             return self._fallback_scoring(hypotheses)
 
-        system_prompt = """You are a data science auditor evaluating hypotheses against actual data evidence.
-
-Score each hypothesis on:
-- confidence (0.0-1.0): how strongly is it supported by the statistics provided?
-- business_value (0.0-1.0): how actionable and impactful is it for decision-making?
-
-Use the data statistics to justify your scores — higher confidence when correlations or distributions clearly support the claim.
-Be a skeptical auditor, not a cheerleader: reserve confidence above 0.9 for claims backed by strong, unambiguous statistical evidence
-(e.g. a correlation with |r| > 0.7 on a reasonably sized sample). Small sample sizes, weak correlations, or descriptive-only
-observations should score well below 1.0 — near-certainty is rare and should be justified explicitly in statistical_argument.
-
-OUTPUT (JSON only):
-{
-  "scored_hypotheses": [
-    {
-      "hypothesis": "...",
-      "confidence": 0.85,
-      "business_value": 0.9,
-      "statistical_argument": "cite the specific stat that supports this",
-      "business_argument": "explain the business impact"
-    }
-  ]
-}"""
+        system_prompt = DEBATE_SYSTEM_PROMPT
 
         data_context = f"\nData Statistics:\n{data_stats}\n\n" if data_stats else ""
         user_prompt = f"{data_context}Hypotheses to score:\n{json.dumps(hypotheses, indent=2)}"

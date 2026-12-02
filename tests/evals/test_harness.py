@@ -9,7 +9,7 @@ from evals import scoring as sc
 from evals.ground_truth import compute_expected, load_expected
 from evals.mock import MockLLM, oracle
 from evals.questions import QUESTIONS, by_id
-from evals.runner import run_eval, summarise
+from evals.runner import ProviderUnavailable, run_eval, summarise
 
 # --------------------------------------------------------------- question set
 
@@ -158,3 +158,68 @@ def test_timeouts_are_classified():
         sandbox_timeout=2,
     )
     assert records[0]["failure"] == sc.TIMEOUT, records[0]
+
+
+class _BrokenProvider(MockLLM):
+    def complete_json(self, system_prompt, user_prompt, use_fallback=False):
+        raise RuntimeError("Error code: 401 - invalid_api_key")
+
+
+def test_provider_errors_are_not_scored_as_model_failures():
+    q = by_id("p01")
+    with pytest.raises(ProviderUnavailable):
+        run_eval(_BrokenProvider(), [q] * 3)
+    records = run_eval(_BrokenProvider(), [q] * 2)  # below the abort threshold
+    assert {r["failure"] for r in records} == {sc.PROVIDER}
+
+
+def test_loose_match_rejects_a_genuinely_different_number():
+    """249.75 vs 249.05 is a wrong filter, not a formatting slip (0.3% off)."""
+    from evals.scoring import loosely_matches
+
+    exp = {"kind": "scalar", "value": 249.05465753424656}
+    assert not loosely_matches(exp, {"kind": "scalar", "value": 249.75352059925095})
+    assert loosely_matches(exp, {"kind": "scalar", "value": 249.05})  # rounding
+    assert loosely_matches(exp, {"kind": "scalar", "value": 249.0})
+    assert loosely_matches({"kind": "scalar", "value": 0.25}, {"kind": "scalar", "value": 25.0})
+
+
+def test_rescore_relabels_only_failures_and_keeps_correctness():
+    from evals.rescore import rescore
+
+    rec = {
+        "id": "x",
+        "category": "filter",
+        "correct": False,
+        "failure": "correct_code_wrong_formatting",
+        "expected": {"kind": "scalar", "value": 249.05465753424656},
+        "actual": {"kind": "scalar", "value": 249.75352059925095},
+        "executed": True,
+        "path": "pandas",
+        "latency_s": 1.0,
+        "tokens": 10,
+        "cost_usd": 0.0,
+    }
+    ok = {
+        "id": "y",
+        "category": "filter",
+        "correct": True,
+        "failure": None,
+        "executed": True,
+        "path": "pandas",
+        "latency_s": 1.0,
+        "tokens": 10,
+        "cost_usd": 0.0,
+    }
+    payload = {"records": [rec, ok]}
+    assert rescore(payload) == 1
+    assert rec["failure"] == "wrong_filter" and rec["correct"] is False
+    assert ok["correct"] is True
+
+
+def test_loose_match_accepts_the_right_name_returned_inside_a_mapping():
+    from evals.scoring import loosely_matches
+
+    exp = {"kind": "scalar", "value": "Rep_3"}
+    assert loosely_matches(exp, {"kind": "mapping", "value": {"Rep_3": 415531.07}})
+    assert not loosely_matches(exp, {"kind": "mapping", "value": {"Rep_9": 1.0}})

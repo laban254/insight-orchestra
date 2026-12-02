@@ -14,8 +14,9 @@ and then compared with the reference:
   * tables match as an unordered set of rows
 A wrong answer that still matches under the *loose* rules below is a formatting
 failure, not a logic failure:
-  * a number within 1% of the expected value, equal after rounding to a whole number,
-    or equal after x100 or /100 (percent vs fraction)
+  * a number equal to the expected value after rounding to 0, 1 or 2 decimals, or equal
+    after x100 or /100 (percent vs fraction). There is no percentage tolerance: 249.75 vs
+    249.05 is a wrong answer, not a formatting slip
   * a mapping whose values match as a multiset (labels differ)
 """
 
@@ -31,7 +32,6 @@ import pandas as pd
 
 ABS_TOL = 0.01
 REL_TOL = 1e-4
-LOOSE_REL_TOL = 0.01
 
 # Failure taxonomy. `other` always carries the raw error so nothing is hidden.
 HALLUCINATED = "hallucinated_column_or_table"
@@ -42,6 +42,7 @@ TIMEOUT = "sandbox_timeout"
 RUNTIME = "runtime_error"
 FORMATTING = "correct_code_wrong_formatting"
 REFUSED = "refused_or_no_answer"
+PROVIDER = "provider_error"
 OTHER = "other"
 
 TAXONOMY = [
@@ -53,6 +54,7 @@ TAXONOMY = [
     RUNTIME,
     FORMATTING,
     REFUSED,
+    PROVIDER,
     OTHER,
 ]
 
@@ -188,6 +190,10 @@ def _first_number(canon: dict[str, Any]) -> float | None:
     return None
 
 
+def _close(a: float, b: float) -> bool:
+    return abs(a - b) <= max(ABS_TOL, REL_TOL * abs(b))
+
+
 def loosely_matches(expected: dict[str, Any], actual: dict[str, Any]) -> bool:
     """True when the answer is right up to formatting (see module docstring)."""
     if expected["kind"] == "scalar" and isinstance(expected["value"], float):
@@ -195,20 +201,19 @@ def loosely_matches(expected: dict[str, Any], actual: dict[str, Any]) -> bool:
         a = _first_number(actual)
         if a is None:
             return False
-        if abs(a - e) <= max(ABS_TOL, LOOSE_REL_TOL * abs(e)):
+        if _close(a, e) or any(round(a, k) == round(e, k) for k in (0, 1, 2)):
             return True
-        if round(a) == round(e):
-            return True
-        return any(abs(a * f - e) <= max(ABS_TOL, LOOSE_REL_TOL * abs(e)) for f in (100.0, 0.01))
+        return any(_close(a * f, e) for f in (100.0, 0.01))
     if expected["kind"] == "scalar":  # a string answer: accept it quoted inside a sentence
-        a = actual["value"]
-        return isinstance(a, str) and str(expected["value"]).casefold() in a.casefold()
+        a = actual.get("value")
+        want = str(expected["value"]).casefold()
+        if actual["kind"] == "mapping":  # "which rep?" answered as {rep: revenue}: right name
+            return any(str(k).casefold() == want for k in actual["value"])
+        return isinstance(a, str) and want in a.casefold()
     if expected["kind"] == "mapping" and actual["kind"] == "mapping":
         ev = sorted(v for v in expected["value"].values() if isinstance(v, float))
         av = sorted(v for v in actual["value"].values() if isinstance(v, float))
-        return len(ev) == len(av) > 0 and all(
-            abs(x - y) <= max(ABS_TOL, LOOSE_REL_TOL * abs(x)) for x, y in zip(ev, av, strict=False)
-        )
+        return len(ev) == len(av) > 0 and all(_close(x, y) for x, y in zip(ev, av, strict=False))
     return False
 
 
@@ -260,6 +265,13 @@ _MISSING_NAME = re.compile(
 )
 
 
+_PROVIDER_ERROR = re.compile(
+    r"(Error code: \d{3}|rate.?limit|insufficient|invalid_api_key|authentication|api key"
+    r"|connection (?:error|refused)|read timed out|service unavailable|overloaded)",
+    re.IGNORECASE,
+)
+
+
 def classify_failure(
     category: str, answerable: bool, expected: dict[str, Any] | None, out: Outcome
 ) -> tuple[str, str]:
@@ -270,6 +282,8 @@ def classify_failure(
     if out.needs_clarification and answerable:
         return REFUSED, "asked for clarification on an answerable question"
     if not out.code and not out.success:
+        if _PROVIDER_ERROR.search(err):
+            return PROVIDER, err  # the API call failed: says nothing about the model's ability
         return (OTHER, err) if err else (REFUSED, "no code or answer produced")
     if not out.success:
         if "timed out" in low or "timeout" in low:

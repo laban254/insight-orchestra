@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import pickle
+import re
 import shutil
 import signal
 import subprocess
@@ -187,6 +188,13 @@ class SandboxExecutor:
     # substitute for process-level isolation — a hand-maintained blocklist
     # can't be exhaustive against a library as large as pandas.
     BLOCKED_METHOD_NAMES = {
+        "get_rdataset",  # statsmodels: downloads from the network
+        "get_data",
+        "load_dataset",
+        "datasets",
+        "iolib",
+        "vformat",  # string.Formatter: same attribute-walking as str.format
+        "get_field",
         "eval",
         "query",
         "read_pickle",
@@ -313,6 +321,36 @@ class SandboxExecutor:
             return False
         return not any(p in cls.BLOCKED_ATTRIBUTES or p.startswith("_") for p in parts)
 
+    @staticmethod
+    def _template_is_plain(template: str, depth: int = 0) -> bool:
+        """True if every replacement field is a bare name or position (no `.attr` / `[key]`)."""
+        import string
+
+        if depth > 3:
+            return False
+        try:
+            fields = list(string.Formatter().parse(template))
+        except ValueError:
+            return False
+        for _, field_name, spec, _ in fields:
+            if field_name is not None and not re.fullmatch(r"\w*", field_name):
+                return False
+            if spec and not SandboxExecutor._template_is_plain(spec, depth + 1):
+                return False
+        return True
+
+    @classmethod
+    def _format_call_is_safe(cls, func: ast.Attribute) -> tuple[bool, str]:
+        """`"{0.__class__.__init__.__globals__}".format(df)` walks attributes without ever
+        writing an attribute in the code, so the attribute checks never see it. Allow
+        `.format` only on a literal template whose fields are plain names or positions."""
+        target = func.value
+        if not (isinstance(target, ast.Constant) and isinstance(target.value, str)):
+            return False, f"Call to '.{func.attr}(...)' on a non-literal template is not allowed"
+        if not cls._template_is_plain(target.value):
+            return False, "Format fields with attribute or index access are not allowed"
+        return True, ""
+
     def _check_safety(self, code: str) -> tuple[bool, str]:
         """
         AST-based safety analysis — not bypassable via string obfuscation.
@@ -345,12 +383,18 @@ class SandboxExecutor:
                 func = node.func
                 if isinstance(func, ast.Name) and func.id in self.BLOCKED_CALLS:
                     return False, f"Call to '{func.id}' is not allowed"
+                if isinstance(func, ast.Attribute) and func.attr in ("format", "format_map"):
+                    ok, reason = self._format_call_is_safe(func)
+                    if not ok:
+                        return False, reason
 
             # Block access to dangerous attributes
             if isinstance(node, ast.Attribute):
                 if node.attr in self.BLOCKED_DUNDERS or node.attr.startswith("__"):
                     return False, f"Access to '{node.attr}' is not allowed"
-                if node.attr in self.BLOCKED_METHOD_NAMES:
+                if node.attr in self.BLOCKED_METHOD_NAMES or node.attr.startswith("read_"):
+                    # every pandas `read_*` reader touches files or the network; a prefix rule
+                    # survives new readers (read_table was missed by the name list)
                     return False, f"Call to '.{node.attr}(...)' is not allowed"
                 if node.attr in self.BLOCKED_ATTRIBUTES:
                     return False, f"Access to '.{node.attr}' is not allowed"
