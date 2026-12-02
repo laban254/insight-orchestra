@@ -1,9 +1,20 @@
 import os
+import re
 
 import duckdb
 import pandas as pd
 
 from .base import BaseConnector
+
+# Statements/functions that reach outside the opened database file. The connection also
+# sets enable_external_access=false, which is the real control; this gives a clear
+# message and covers older DuckDB builds.
+_BLOCKED = re.compile(
+    r"\b(ATTACH|DETACH|COPY|EXPORT|IMPORT|INSTALL|LOAD|PRAGMA|SET|CALL|CREATE|DROP|DELETE|"
+    r"INSERT|UPDATE|ALTER|TRUNCATE|READ_\w+|GLOB|SNIFF_CSV|PARQUET_\w+)\b"
+)
+# A quoted path used as a table: SELECT * FROM '/etc/passwd'
+_QUOTED_TABLE = re.compile(r"\b(FROM|JOIN)\s+'", re.IGNORECASE)
 
 
 class DuckDBConnector(BaseConnector):
@@ -39,7 +50,9 @@ class DuckDBConnector(BaseConnector):
                 f"directory (mounted at ./backend/uploads) and use the path "
                 f"shown there."
             )
-        self.connection = duckdb.connect(path, read_only=True)
+        self.connection = duckdb.connect(
+            path, read_only=True, config={"enable_external_access": False}
+        )
 
     def load_csv(self, file_path: str, table_name: str = "data") -> None:
         """Load CSV directly — no pandas needed, much faster"""
@@ -48,6 +61,14 @@ class DuckDBConnector(BaseConnector):
         )
 
     def execute_query(self, sql: str) -> pd.DataFrame:
+        if ";" in sql.strip().rstrip(";"):
+            raise ValueError("Multiple statements are not permitted")
+        match = _BLOCKED.search(sql.upper())
+        if match or _QUOTED_TABLE.search(sql):
+            raise ValueError(
+                f"'{match.group() if match else 'file path'}' is not permitted. "
+                "Only SELECT queries over the connected database are allowed."
+            )
         return self.connection.execute(sql).df()
 
     def get_schema(self) -> dict:

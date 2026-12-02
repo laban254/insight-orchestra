@@ -879,9 +879,17 @@ async def stream_agent_logs(session_id: str, _user: UserRecord | None = Depends(
     import json
 
     queue = get_queue(session_id)
-    # Bound total stream life to the LLM timeout plus margin so a crashed
-    # producer can't leak the connection indefinitely.
-    deadline = time.monotonic() + settings.request_timeout + 30
+    # Bound total stream life so a crashed producer can't leak the connection
+    # indefinitely, but never shorter than the longest pipeline run: /process may
+    # take up to process_timeout_seconds, and the stream used to end at
+    # request_timeout + 30 (330s), cutting the progress feed off mid-run.
+    deadline = (
+        time.monotonic()
+        + max(
+            settings.request_timeout, settings.process_timeout_seconds, settings.nlq_timeout_seconds
+        )
+        + 30
+    )
 
     async def event_generator():
         try:

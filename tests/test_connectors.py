@@ -249,3 +249,71 @@ class TestCredentialMasking:
         c = PostgreSQLConnector()
         assert "s3cr3t" not in c._mask_credentials("host=db user=alice password=s3cr3t dbname=app")
         assert "s3cr3t" not in c._mask_credentials("host=db password='s3cr3t x' dbname=app")
+
+
+class TestFileAccessBlocked:
+    def test_duckdb_cannot_read_arbitrary_files(self, tmp_path):
+        import duckdb
+
+        db_path = tmp_path / "f.duckdb"
+        seed = duckdb.connect(str(db_path))
+        seed.execute("CREATE TABLE t (id INTEGER)")
+        seed.execute("INSERT INTO t VALUES (1)")
+        seed.close()
+        secret = tmp_path / "secret.csv"
+        secret.write_text("a,b\n1,2\n")
+
+        c = DuckDBConnector()
+        c.connect(str(db_path))
+        try:
+            for sql in [
+                f"SELECT * FROM read_csv('{secret}')",
+                f"SELECT * FROM read_text('{secret}')",
+                f"SELECT * FROM '{secret}'",
+                f"ATTACH '{tmp_path / 'x.db'}' AS x",
+                "COPY t TO '/tmp/out.csv'",
+                "SELECT 1; SELECT 2",
+            ]:
+                with pytest.raises(Exception):
+                    c.execute_query(sql)
+            # normal queries still work
+            assert len(c.execute_query("SELECT * FROM t")) == 1
+        finally:
+            c.disconnect()
+
+    def test_duckdb_external_access_is_disabled_at_the_engine_level(self, tmp_path):
+        import duckdb
+
+        db_path = tmp_path / "f2.duckdb"
+        duckdb.connect(str(db_path)).close()
+        secret = tmp_path / "s.csv"
+        secret.write_text("a\n1\n")
+        c = DuckDBConnector()
+        c.connect(str(db_path))
+        try:
+            # bypass the keyword filter: the engine itself must refuse
+            with pytest.raises(Exception):
+                c.connection.execute(f"SELECT * FROM read_csv('{secret}')").df()
+        finally:
+            c.disconnect()
+
+    def test_sqlite_attach_is_denied(self, tmp_path):
+        import sqlite3
+
+        db_path = tmp_path / "s.db"
+        seed = sqlite3.connect(db_path)
+        seed.execute("CREATE TABLE t (id INTEGER)")
+        seed.commit()
+        seed.close()
+
+        c = SQLiteConnector()
+        c.connect(str(db_path))
+        try:
+            target = tmp_path / "created.db"
+            with pytest.raises(Exception):
+                c.execute_query(f"ATTACH DATABASE '{target}' AS x")
+            with pytest.raises(Exception):
+                c.connection.execute(f"ATTACH DATABASE '{target}' AS x")
+            assert not target.exists()
+        finally:
+            c.disconnect()

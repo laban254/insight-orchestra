@@ -5,6 +5,12 @@ import pandas as pd
 
 from .base import BaseConnector
 
+_DENIED_ACTIONS = {sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH}
+
+
+def _authorizer(action, arg1, arg2, db_name, trigger):
+    return sqlite3.SQLITE_DENY if action in _DENIED_ACTIONS else sqlite3.SQLITE_OK
+
 
 class SQLiteConnector(BaseConnector):
     def __init__(self):
@@ -32,6 +38,9 @@ class SQLiteConnector(BaseConnector):
                 f"shown there."
             )
         self.connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        # mode=ro protects the main database, but ATTACH can open (and create) other
+        # files, so refuse it and anything else that touches the filesystem.
+        self.connection.set_authorizer(_authorizer)
         self.cursor = self.connection.cursor()
 
     def get_schema(self) -> dict:
@@ -51,7 +60,16 @@ class SQLiteConnector(BaseConnector):
         sql_upper = sql.strip().upper()
         if any(
             sql_upper.startswith(kw)
-            for kw in ["DROP", "DELETE", "INSERT", "UPDATE", "ALTER", "TRUNCATE"]
+            for kw in [
+                "DROP",
+                "DELETE",
+                "INSERT",
+                "UPDATE",
+                "ALTER",
+                "TRUNCATE",
+                "ATTACH",
+                "PRAGMA",
+            ]
         ):
             raise ValueError("Only SELECT queries are permitted")
         return pd.read_sql_query(sql, self.connection)
