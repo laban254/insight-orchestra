@@ -1,0 +1,7 @@
+{
+  "ollama:qwen2.5:1.5b::p07": "Right answer, wrong shape. The model identified Rep_3 but returned {rep: revenue} instead of just the name. Counted as incorrect under the strict rule and labelled formatting, so it is separable from reasoning errors.",
+  "ollama:qwen2.5:1.5b::p08": "The filter (quantity > 40) is correct; the error is summing the quantity column instead of counting rows. The harness labels this wrong_filter only because the question's category is 'filter' - an example of the taxonomy being category-driven, so read wrong_filter and wrong_aggregation as 'filter-type question' and 'aggregation-type question' failures.",
+  "ollama:qwen2.5:1.5b::p13": "Dropped the 'salary' column, then immediately read it. A 1.5B model plans the steps but loses track of state across lines; this is the single most common failure class in the run (hallucinated column).",
+  "ollama:qwen2.5:1.5b::p31": "Averaged the whole frame after dropping imdb_rating, so pandas tried to take the mean of string columns. The model confused 'drop the column I do not want' with 'select the column I do want'.",
+  "ollama:qwen2.5:1.5b::p35": "Trick question: the sales data has no discount column. The correct behaviour is to say so; the model instead returned a table of unrelated numbers. The trick-question score is 0% for this model, i.e. it never declines."
+}

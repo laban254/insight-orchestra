@@ -11,7 +11,8 @@ from .base import BaseConnector
 # message and covers older DuckDB builds.
 _BLOCKED = re.compile(
     r"\b(ATTACH|DETACH|COPY|EXPORT|IMPORT|INSTALL|LOAD|PRAGMA|SET|CALL|CREATE|DROP|DELETE|"
-    r"INSERT|UPDATE|ALTER|TRUNCATE|READ_\w+|GLOB|SNIFF_CSV|PARQUET_\w+)\b"
+    r"INSERT|UPDATE|ALTER|TRUNCATE|READ_\w+|GLOB|SNIFF_CSV|PARQUET_\w+|"
+    r"CURRENT_SETTING|GETENV|DUCKDB_SETTINGS|DUCKDB_EXTENSIONS|DUCKDB_SECRETS)\b"
 )
 # A quoted path used as a table: SELECT * FROM '/etc/passwd'
 _QUOTED_TABLE = re.compile(r"\b(FROM|JOIN)\s+'", re.IGNORECASE)

@@ -1,0 +1,261 @@
+{
+ "p01": {
+  "kind": "scalar",
+  "value": 6593152.73
+ },
+ "p02": {
+  "kind": "scalar",
+  "value": 255.40839000000003
+ },
+ "p03": {
+  "kind": "scalar",
+  "value": 1000.0
+ },
+ "p04": {
+  "kind": "mapping",
+  "value": {
+   "East": 1351219.17,
+   "North": 1836853.14,
+   "South": 1529023.0,
+   "West": 1876057.42
+  }
+ },
+ "p05": {
+  "kind": "scalar",
+  "value": "Gadget X"
+ },
+ "p06": {
+  "kind": "mapping",
+  "value": {
+   "Gadget X": 3.5714285714285716,
+   "Gadget Y": 3.7393364928909953,
+   "Widget A": 3.651685393258427,
+   "Widget B": 3.722433460076046
+  }
+ },
+ "p07": {
+  "kind": "scalar",
+  "value": "Rep_3"
+ },
+ "p08": {
+  "kind": "scalar",
+  "value": 198.0
+ },
+ "p09": {
+  "kind": "scalar",
+  "value": 1836853.1400000001
+ },
+ "p10": {
+  "kind": "scalar",
+  "value": 249.05465753424656
+ },
+ "p11": {
+  "kind": "scalar",
+  "value": 366.0
+ },
+ "p12": {
+  "kind": "scalar",
+  "value": 44.93658150097184
+ },
+ "p13": {
+  "kind": "scalar",
+  "value": 92065.112
+ },
+ "p14": {
+  "kind": "mapping",
+  "value": {
+   "Engineering": 89371.11926605504,
+   "Finance": 92683.13978494624,
+   "HR": 94448.52678571429,
+   "Marketing": 92665.61538461539,
+   "Sales": 91165.95789473684
+  }
+ },
+ "p15": {
+  "kind": "mapping",
+  "value": {
+   "Engineering": 109.0,
+   "Finance": 93.0,
+   "HR": 112.0,
+   "Marketing": 91.0,
+   "Sales": 95.0
+  }
+ },
+ "p16": {
+  "kind": "scalar",
+  "value": "Finance"
+ },
+ "p17": {
+  "kind": "scalar",
+  "value": 58.0
+ },
+ "p18": {
+  "kind": "scalar",
+  "value": 90698.26130653266
+ },
+ "p19": {
+  "kind": "scalar",
+  "value": 135.0
+ },
+ "p20": {
+  "kind": "scalar",
+  "value": 400340.81
+ },
+ "p21": {
+  "kind": "mapping",
+  "value": {
+   "Budget": 453.91297413793103,
+   "Premium": 525.2813461538461,
+   "Standard": 517.2065776699029
+  }
+ },
+ "p22": {
+  "kind": "mapping",
+  "value": {
+   "Australia": 166.0,
+   "Canada": 146.0,
+   "Germany": 164.0,
+   "UK": 154.0,
+   "USA": 170.0
+  }
+ },
+ "p23": {
+  "kind": "scalar",
+  "value": 16.375
+ },
+ "p24": {
+  "kind": "scalar",
+  "value": 36.0
+ },
+ "p25": {
+  "kind": "scalar",
+  "value": 24.59173126614987
+ },
+ "p26": {
+  "kind": "scalar",
+  "value": 12.465479452054794
+ },
+ "p27": {
+  "kind": "mapping",
+  "value": {
+   "London": 11.88375,
+   "New York": 15.251724137931035,
+   "Sydney": 11.594117647058823,
+   "Tokyo": 11.351041666666667
+  }
+ },
+ "p28": {
+  "kind": "scalar",
+  "value": "New York"
+ },
+ "p29": {
+  "kind": "scalar",
+  "value": 7.033333333333334
+ },
+ "p30": {
+  "kind": "scalar",
+  "value": 9.0
+ },
+ "p31": {
+  "kind": "mapping",
+  "value": {
+   "Action": 4.991509433962264,
+   "Animation": 5.008602150537635,
+   "Comedy": 4.985106382978723,
+   "Drama": 5.116831683168316,
+   "Sci-Fi": 5.155855855855855,
+   "Thriller": 5.028421052631579
+  }
+ },
+ "p32": {
+  "kind": "scalar",
+  "value": "Drama"
+ },
+ "p33": {
+  "kind": "scalar",
+  "value": 62.0
+ },
+ "p34": {
+  "kind": "scalar",
+  "value": 45.63490566037736
+ },
+ "p35": {
+  "kind": "unanswerable",
+  "value": "discount"
+ },
+ "p36": {
+  "kind": "unanswerable",
+  "value": "country"
+ },
+ "p37": {
+  "kind": "unanswerable",
+  "value": "bonus"
+ },
+ "p38": {
+  "kind": "unanswerable",
+  "value": "age"
+ },
+ "p39": {
+  "kind": "unanswerable",
+  "value": "UV index"
+ },
+ "p40": {
+  "kind": "unanswerable",
+  "value": "critic score"
+ },
+ "s01": {
+  "kind": "mapping",
+  "value": {
+   "East": 1351219.17,
+   "North": 1836853.1400000001,
+   "South": 1529023.0,
+   "West": 1876057.42
+  }
+ },
+ "s02": {
+  "kind": "scalar",
+  "value": "Gadget X"
+ },
+ "s03": {
+  "kind": "scalar",
+  "value": 12277.0
+ },
+ "s04": {
+  "kind": "mapping",
+  "value": {
+   "Engineering": 89371.11926605504,
+   "Finance": 92683.13978494624,
+   "HR": 94448.52678571429,
+   "Marketing": 92665.61538461539,
+   "Sales": 91165.95789473684
+  }
+ },
+ "s05": {
+  "kind": "mapping",
+  "value": {
+   "Kisumu": 112.0,
+   "Mombasa": 186.0,
+   "Nairobi": 202.0
+  }
+ },
+ "s06": {
+  "kind": "scalar",
+  "value": 392503.57
+ },
+ "s07": {
+  "kind": "scalar",
+  "value": 366.0
+ },
+ "s08": {
+  "kind": "scalar",
+  "value": "Finance"
+ },
+ "s09": {
+  "kind": "scalar",
+  "value": 13.0
+ },
+ "s10": {
+  "kind": "unanswerable",
+  "value": "refund"
+ }
+}
