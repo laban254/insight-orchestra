@@ -3,7 +3,7 @@
 PYTHON := backend/venv/bin/python
 COMPOSE := docker compose
 
-.PHONY: help install dev up down logs test lint format frontend-build clean
+.PHONY: help install dev up down logs test lint format frontend-build clean eval eval-report
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -44,3 +44,11 @@ frontend-build: ## Production build of the frontend
 clean: ## Remove the backend venv and lint/test caches
 	rm -rf backend/venv .pytest_cache .ruff_cache .mypy_cache
 	find . -path ./frontend/node_modules -prune -o -name '__pycache__' -exec rm -rf {} +
+
+EVAL_TARGETS ?= openai:gpt-4o-mini
+
+eval: ## Run the NLQ eval against real models: make eval EVAL_TARGETS='openai:gpt-4o-mini ollama:qwen2.5:1.5b'
+	cd backend && PYTHONPATH=. venv/bin/python -m evals.run $(foreach t,$(EVAL_TARGETS),--target $(t))
+
+eval-report: ## Rebuild docs/evals/REPORT.md from the saved results
+	cd backend && PYTHONPATH=. venv/bin/python -m evals.report
