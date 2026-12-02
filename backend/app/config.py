@@ -73,6 +73,10 @@ class Settings(BaseSettings):
     # to disable the cap.
     max_analysis_rows: int = Field(250_000, alias="MAX_ANALYSIS_ROWS")
 
+    # Sandbox for LLM-generated code (see services/sandbox_executor.py)
+    sandbox_timeout_seconds: int = Field(30, alias="SANDBOX_TIMEOUT")
+    sandbox_memory_limit_mb: int = Field(2048, alias="SANDBOX_MEMORY_LIMIT_MB")
+
     # Session storage
     session_ttl_seconds: int = Field(3600, alias="SESSION_TTL_SECONDS")
     redis_url: str = Field("redis://localhost:6379", alias="REDIS_URL")

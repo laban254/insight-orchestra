@@ -307,9 +307,10 @@ for the full auth API and role model.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SANDBOX_ENABLED` | `true` | Enable sandboxed code execution |
-| `SANDBOX_TIMEOUT` | `30` | Maximum execution time in seconds |
-| `SANDBOX_MEMORY_LIMIT` | `256` | Maximum memory in MB (tracked, not enforced) |
+| `SANDBOX_TIMEOUT` | `30` | Maximum execution time in seconds; the child process is killed when it expires |
+| `SANDBOX_MEMORY_LIMIT_MB` | `2048` | Memory the code may allocate beyond the loaded libraries (enforced as an address-space limit). Replaces `SANDBOX_MEMORY_LIMIT`, which was never enforced |
+
+Generated code always runs in a separate, resource-limited process (see **Security** below); there is no setting to disable that.
 
 ---
 
@@ -323,12 +324,13 @@ Insight Orchestra is designed as a **local-first, privacy-by-default** system:
 |---------|---------------|
 | **Network isolation** | Runs on local machine or private network |
 | **No external data leakage** | LLM credentials stay in `.env` (never committed) |
-| **Sandboxed execution** | All generated code runs in RestrictedPython |
+| **Sandboxed execution** | Generated code runs in a short-lived child process: import allowlist, RestrictedPython, scrubbed environment (no API keys), CPU/memory/file-size limits, kill-on-timeout. **Not** a hard security boundary: the child can still reach the network. For untrusted users, also restrict container egress and keep the default non-root container user |
 | **Read-only database queries** | All connectors enforce SELECT-only |
 | **SQL injection prevention** | Blocked keywords on query strings |
 | **Path traversal protection** | Validates file paths against allowed directories |
 | **CORS** | Configurable allowed origins |
 | **Session isolation** | Per-user session storage via Redis or in-memory |
+| **Data isolation** | **None between signed-in users.** Datasets, workspaces and shared sessions are visible to every signed-in user (single-team design). Do not enable `ALLOW_SIGNUP` on a server holding data that some users must not see |
 
 ### Recommended Deployment Practices
 

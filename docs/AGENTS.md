@@ -478,9 +478,8 @@ REQUEST_TIMEOUT=600                   # 10 min recommended for CPU-only inferenc
 ### Sandbox Configuration
 
 ```bash
-SANDBOX_ENABLED=true
-SANDBOX_TIMEOUT=30       # seconds
-SANDBOX_MEMORY_LIMIT=256 # MB (tracked, not enforced)
+SANDBOX_TIMEOUT=30           # seconds; the child process is killed when it expires
+SANDBOX_MEMORY_LIMIT_MB=2048 # MB of headroom beyond loaded libraries (enforced)
 ```
 
 ---

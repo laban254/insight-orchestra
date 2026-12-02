@@ -27,8 +27,16 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 COPY . .
 
-# Create uploads directory
-RUN mkdir -p uploads
+# Create uploads directory and run as an unprivileged user. UID 1000 matches the
+# usual first host user, so the bind-mounted ./backend/uploads stays writable; if
+# yours differs, `chown -R 1000:1000 backend/uploads` once (or rebuild with
+# --build-arg APP_UID=<your uid>).
+ARG APP_UID=1000
+RUN groupadd --gid ${APP_UID} appuser \
+ && useradd --uid ${APP_UID} --gid ${APP_UID} --create-home --shell /usr/sbin/nologin appuser \
+ && mkdir -p uploads \
+ && chown -R appuser:appuser /app /home/appuser
+USER appuser
 
 # Expose port
 EXPOSE 8000

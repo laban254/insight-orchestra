@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 import plotly.express as px
 
+from app.config import settings
 from app.services.llm_service import DataFrameSchema, LLMProvider, LLMService, friendly_llm_error
 from app.services.sandbox_executor import SandboxExecutor
 from app.utils.chart_heuristics import pick_fallback_chart
@@ -161,7 +162,10 @@ Code: result = df[df['price'] > 100]
                 # below turns this into a clean response instead of letting
                 # the constructor's ValueError crash the request.
                 self.llm = None
-        self.sandbox = sandbox or SandboxExecutor(timeout_seconds=30)
+        self.sandbox = sandbox or SandboxExecutor(
+            timeout_seconds=settings.sandbox_timeout_seconds,
+            memory_limit_mb=settings.sandbox_memory_limit_mb,
+        )
         self.max_retries = max_retries
 
     @staticmethod
