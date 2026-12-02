@@ -201,6 +201,21 @@ async def oidc_callback(code: str, state: str, request: Request, response: Respo
     if not user["is_active"]:
         raise HTTPException(status_code=403, detail="This account has been deactivated.")
 
+    # An existing password account with this email may have been created by someone
+    # who never proved they own the address (self-serve sign-up does not verify
+    # email). The IdP has now verified it, so hand the account to the verified owner:
+    # drop the password and revoke every session that existed before this login.
+    if user["auth_provider"] == "local" or user["password_hash"]:
+        _users.update(user["id"], password_hash=None, auth_provider="oidc")
+        revoked = _sessions.revoke_all_for_user(user["id"])
+        _audit.record(
+            "sso_account_linked",
+            actor_user_id=user["id"],
+            actor_email=user["email"],
+            detail={"sessions_revoked": revoked, "password_login_disabled": True},
+            ip_address=_client_ip(request),
+        )
+
     token = _sessions.create(user["id"])
     _set_session_cookie(response, token)
     _audit.record(

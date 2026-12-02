@@ -133,7 +133,7 @@ def authorization_url(state: str) -> str:
 def handle_callback(code: str, state: str) -> dict:
     """Validate state, exchange the code, verify the id_token.
 
-    Returns {"email", "name", "sub"} from the verified token claims.
+    Returns {"email", "name", "sub", "email_verified"} from the verified token claims.
     """
     _require_configured()
     if not _state_store.consume(state):
@@ -178,4 +178,15 @@ def handle_callback(code: str, state: str) -> dict:
     if not email:
         raise OIDCError("The identity provider did not return an email claim.")
 
-    return {"email": email, "name": claims.get("name") or email, "sub": claims.get("sub")}
+    verified = claims.get("email_verified") in (True, "true")
+    if settings.oidc_require_verified_email and not verified:
+        raise OIDCError(
+            "The identity provider has not verified this email address, so it cannot be used to sign in."
+        )
+
+    return {
+        "email": email,
+        "name": claims.get("name") or email,
+        "sub": claims.get("sub"),
+        "email_verified": verified,
+    }

@@ -116,3 +116,59 @@ class TestRateLimitMiddleware:
 
         clock["t"] += 61  # past the 60s fixed window
         assert client.post("/process").status_code == 200
+
+
+class TestApiPrefixedRoutes:
+    """The real app mounts routes under /api/v1; the per-route limits must still apply."""
+
+    def setup_method(self):
+        self._saved = (
+            settings.rate_limit_enabled,
+            settings.rate_limit_default_per_minute,
+            settings.rate_limit_process_per_minute,
+            settings.rate_limit_nlq_per_minute,
+        )
+        settings.rate_limit_enabled = True
+        settings.rate_limit_default_per_minute = 50
+        settings.rate_limit_process_per_minute = 2
+        settings.rate_limit_nlq_per_minute = 3
+
+    def teardown_method(self):
+        (
+            settings.rate_limit_enabled,
+            settings.rate_limit_default_per_minute,
+            settings.rate_limit_process_per_minute,
+            settings.rate_limit_nlq_per_minute,
+        ) = self._saved
+
+    def _client(self):
+        async def ok(request):
+            return PlainTextResponse("ok")
+
+        app = Starlette(
+            routes=[
+                Route("/api/v1/process", ok, methods=["POST"]),
+                Route("/api/v1/nlq", ok, methods=["POST"]),
+                Route("/api/v1/upload", ok, methods=["POST"]),
+            ]
+        )
+        app.add_middleware(RateLimitMiddleware)
+        return TestClient(app)
+
+    def test_process_limit_applies_under_the_api_prefix(self):
+        client = self._client()
+        assert client.post("/api/v1/process").status_code == 200
+        assert client.post("/api/v1/process").status_code == 200
+        assert client.post("/api/v1/process").status_code == 429
+
+    def test_nlq_limit_applies_and_is_a_separate_bucket(self):
+        client = self._client()
+        for _ in range(3):
+            assert client.post("/api/v1/nlq").status_code == 200
+        assert client.post("/api/v1/nlq").status_code == 429
+        assert client.post("/api/v1/process").status_code == 200
+
+    def test_other_routes_use_the_default_bucket(self):
+        client = self._client()
+        for _ in range(10):
+            assert client.post("/api/v1/upload").status_code == 200
