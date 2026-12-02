@@ -1,0 +1,4 @@
+# False positive: a vendored source map (pydeck, a Jupyter widget) from a virtualenv that was
+# committed to history in June 2025 and has since been removed. It contains minified
+# library source, not a credential. Fingerprint format: commit:file:rule:line
+5c1b2ec6a99ce247e9d53e62b5f9adf7cdc19157:frontend/venv/share/jupyter/nbextensions/pydeck/index.js.map:generic-api-key:6
