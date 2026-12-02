@@ -44,6 +44,7 @@ def make_signed_id_token(issuer: str, client_id: str, extra_claims: dict | None 
         "aud": client_id,
         "sub": "user-123",
         "email": "person@example.com",
+        "email_verified": True,
         "name": "Person",
         "iat": now,
         "exp": now + 300,
@@ -141,7 +142,12 @@ class TestHandleCallback:
 
         claims = handle_callback("code123", state)
 
-        assert claims == {"email": "person@example.com", "name": "Person", "sub": "user-123"}
+        assert claims == {
+            "email": "person@example.com",
+            "name": "Person",
+            "sub": "user-123",
+            "email_verified": True,
+        }
 
     def test_token_endpoint_error_raises_oidc_error(self, monkeypatch):
         configure(monkeypatch)
@@ -214,3 +220,48 @@ class TestHandleCallback:
 
         with pytest.raises(OIDCError, match="email"):
             handle_callback("code123", state)
+
+
+class TestVerifiedEmailRequirement:
+    def _run(self, monkeypatch, extra_claims):
+        configure(monkeypatch)
+        state = create_login_state()
+        id_token, jwks = make_signed_id_token(
+            oidc_module.settings.oidc_issuer,
+            oidc_module.settings.oidc_client_id,
+            extra_claims=extra_claims,
+        )
+        monkeypatch.setattr(
+            oidc_module._discovery,
+            "metadata",
+            lambda: {
+                "issuer": oidc_module.settings.oidc_issuer,
+                "token_endpoint": "https://idp.example.com/token",
+            },
+        )
+        monkeypatch.setattr(oidc_module._discovery, "jwks", lambda: jwks)
+        fake_response = MagicMock(status_code=200)
+        fake_response.json.return_value = {"id_token": id_token}
+        monkeypatch.setattr(oidc_module.requests, "post", lambda *a, **k: fake_response)
+        return handle_callback("code123", state)
+
+    def test_unverified_email_is_rejected(self, monkeypatch):
+        monkeypatch.setattr(oidc_module.settings, "oidc_require_verified_email", True)
+        with pytest.raises(OIDCError, match="not verified"):
+            self._run(monkeypatch, {"email_verified": False})
+
+    def test_missing_email_verified_claim_is_rejected(self, monkeypatch):
+        monkeypatch.setattr(oidc_module.settings, "oidc_require_verified_email", True)
+        with pytest.raises(OIDCError, match="not verified"):
+            self._run(monkeypatch, {"email_verified": None})
+
+    def test_verified_email_passes_and_is_reported(self, monkeypatch):
+        monkeypatch.setattr(oidc_module.settings, "oidc_require_verified_email", True)
+        claims = self._run(monkeypatch, {"email_verified": True})
+        assert claims["email"] == "person@example.com"
+        assert claims["email_verified"] is True
+
+    def test_requirement_can_be_disabled_for_idps_without_the_claim(self, monkeypatch):
+        monkeypatch.setattr(oidc_module.settings, "oidc_require_verified_email", False)
+        claims = self._run(monkeypatch, {"email_verified": None})
+        assert claims["email_verified"] is False

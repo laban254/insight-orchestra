@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.endpoints import router as api_router
 from app.auth import hash_password
-from app.config import settings
+from app.config import API_PREFIX, settings
 from app.logging_config import RequestIDMiddleware, configure_logging
 from app.rate_limit import RateLimitMiddleware
 from app.services.retention import run_periodic_sweep
@@ -108,8 +108,6 @@ app.add_middleware(RequestIDMiddleware)
 # it's an infra/ops concern (the Docker healthcheck hits it directly), not
 # part of the versioned contract — and so do /docs and /redoc, which FastAPI
 # serves itself regardless of router prefixes.
-API_PREFIX = "/api/v1"
-
 app.include_router(api_router, prefix=API_PREFIX)
 
 from app.api.connectors import router as connectors_router  # noqa: E402

@@ -151,7 +151,7 @@ class TestAuthGatingIntegration:
         assert body == {
             "auth_enabled": True,
             "oidc_configured": False,
-            "signup_enabled": True,
+            "signup_enabled": False,  # open sign-up is opt-in (ALLOW_SIGNUP=true)
             "user": None,
         }
 

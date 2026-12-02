@@ -111,6 +111,26 @@ class AuthSessionStore:
         with self._lock:
             return self._memory_store.pop(token, None) is not None
 
+    def revoke_all_for_user(self, user_id: str) -> int:
+        """Revoke every session belonging to `user_id`; returns how many were removed."""
+        removed = 0
+        if self._use_redis and self._redis_client:
+            try:
+                for key in self._redis_client.scan_iter(match=_KEY.format(token="*")):
+                    raw = self._redis_client.get(key)
+                    if raw and json.loads(raw).get("user_id") == user_id:
+                        removed += int(self._redis_client.delete(key))
+                return removed
+            except Exception as e:
+                logger.error(f"Redis auth-session revoke-all error: {e}")
+                return removed
+
+        with self._lock:
+            for token in [t for t, (d, _) in self._memory_store.items() if d["user_id"] == user_id]:
+                del self._memory_store[token]
+                removed += 1
+        return removed
+
     def _reap_locked(self) -> None:
         """Evict entries idle past the TTL. Caller holds _lock. In-memory only."""
         now = time.monotonic()

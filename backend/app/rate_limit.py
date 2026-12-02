@@ -13,7 +13,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from app.config import settings
+from app.config import API_PREFIX, settings
 
 _WINDOW_SECONDS = 60.0
 
@@ -24,6 +24,9 @@ _EXEMPT_PATHS = {"/health"}
 
 
 def _bucket_for(path: str) -> tuple[str, int]:
+    # Routes are mounted under API_PREFIX ("/api/v1/process"); match on the route path.
+    if path.startswith(API_PREFIX + "/"):
+        path = path[len(API_PREFIX) :]
     if path.startswith("/process"):
         return "process", settings.rate_limit_process_per_minute
     if path.startswith("/nlq"):

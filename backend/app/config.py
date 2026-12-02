@@ -8,6 +8,9 @@ Import the singleton `settings` anywhere in the app.
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
+# Versioned API prefix; shared by main.py (routing) and rate_limit.py (bucket selection).
+API_PREFIX = "/api/v1"
+
 
 class Settings(BaseSettings):
     # LLM provider selection: "openai" | "anthropic" | "deepseek" | "ollama".
@@ -107,17 +110,23 @@ class Settings(BaseSettings):
     admin_password: str = Field("", alias="ADMIN_PASSWORD")
     auth_session_ttl_seconds: int = Field(30 * 24 * 3600, alias="AUTH_SESSION_TTL_SECONDS")
 
-    # Self-serve sign-up (email + password). On by default once auth is enabled
-    # so a fresh deployment is usable without an admin provisioning every
-    # account; set ALLOW_SIGNUP=false to make it invite-only (admin-created).
-    # New accounts start as `member`. No effect while AUTH_ENABLED=false.
-    allow_signup: bool = Field(True, alias="ALLOW_SIGNUP")
+    # Self-serve sign-up (email + password). Off by default: a member can run
+    # analyses (which execute generated code) and see shared workspaces, so
+    # anyone who can reach the server should not be able to mint one. Accounts
+    # are then created by an admin, or via SSO. Set ALLOW_SIGNUP=true to allow
+    # open registration. New accounts start as `member`. No effect while
+    # AUTH_ENABLED=false.
+    allow_signup: bool = Field(False, alias="ALLOW_SIGNUP")
 
     # SSO (OIDC). SAML is intentionally not supported yet — see PLAN.md.
     oidc_issuer: str = Field("", alias="OIDC_ISSUER")
     oidc_client_id: str = Field("", alias="OIDC_CLIENT_ID")
     oidc_client_secret: str = Field("", alias="OIDC_CLIENT_SECRET")
     oidc_redirect_uri: str = Field("", alias="OIDC_REDIRECT_URI")
+    # Refuse SSO logins whose id_token does not assert email_verified=true. Needed so a
+    # claimed-but-unverified email can never be matched to an existing account. Set to
+    # false only for an IdP that omits the claim and is trusted to verify addresses.
+    oidc_require_verified_email: bool = Field(True, alias="OIDC_REQUIRE_VERIFIED_EMAIL")
 
     # API keys for headless (non-browser) callers, once auth is enabled.
     api_key_ttl_seconds: int = Field(0, alias="API_KEY_TTL_SECONDS")  # 0 = no expiry

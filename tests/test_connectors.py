@@ -233,3 +233,19 @@ class TestReadOnlyEnforcement:
             database="db",
             port=3306,
         )
+
+
+class TestCredentialMasking:
+    def test_postgres_url_password_is_masked(self):
+        from app.connectors import PostgreSQLConnector
+
+        masked = PostgreSQLConnector()._mask_credentials("postgresql://alice:s3cr3t@db:5432/app")
+        assert "s3cr3t" not in masked
+        assert "alice" in masked and "db:5432/app" in masked
+
+    def test_postgres_dsn_password_is_masked(self):
+        from app.connectors import PostgreSQLConnector
+
+        c = PostgreSQLConnector()
+        assert "s3cr3t" not in c._mask_credentials("host=db user=alice password=s3cr3t dbname=app")
+        assert "s3cr3t" not in c._mask_credentials("host=db password='s3cr3t x' dbname=app")

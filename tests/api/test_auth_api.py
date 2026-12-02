@@ -287,3 +287,74 @@ class TestUserManagement:
         with pytest.raises(HTTPException) as exc:
             await auth_api.list_users(_user=None)
         assert exc.value.status_code == 404
+
+
+class FakeResponse(Response):
+    pass
+
+
+class TestOidcAccountLinking:
+    """SSO sign-in to an existing password account must not leave the old
+    credentials (or sessions) usable: self-serve sign-up never verified the email."""
+
+    def _claims(self, email):
+        return {"email": email, "name": "Real Owner", "sub": "sub-1", "email_verified": True}
+
+    @pytest.mark.asyncio
+    async def test_linking_removes_password_and_revokes_existing_sessions(
+        self, stores, monkeypatch
+    ):
+        attacker_user = make_local_user(stores, email="victim@example.com", password="attacker-pw1")
+        attacker_session = stores["sessions"].create(attacker_user["id"])
+        stores["users"].create(email="other@example.com", name="Other", role=Role.MEMBER)
+
+        monkeypatch.setattr(
+            auth_api.oidc, "handle_callback", lambda code, state: self._claims("victim@example.com")
+        )
+        await auth_api.oidc_callback("c", "s", FakeRequest(), Response())
+
+        user = stores["users"].get_by_email("victim@example.com")
+        assert user["password_hash"] is None
+        assert user["auth_provider"] == "oidc"
+        assert stores["sessions"].get_user_id(attacker_session) is None, "old session must die"
+
+        with pytest.raises(HTTPException) as exc:
+            await auth_api.login(
+                auth_api.LoginRequest(email="victim@example.com", password="attacker-pw1"),
+                FakeRequest(),
+                Response(),
+            )
+        assert exc.value.status_code == 401
+
+        events = [e["action"] for e in stores["audit"].list_recent(limit=50)]
+        assert "sso_account_linked" in events
+
+    @pytest.mark.asyncio
+    async def test_new_sso_user_becomes_member_when_others_exist(self, stores, monkeypatch):
+        make_local_user(stores, email="admin@example.com", role=Role.ADMIN)
+        monkeypatch.setattr(
+            auth_api.oidc, "handle_callback", lambda code, state: self._claims("new@example.com")
+        )
+        await auth_api.oidc_callback("c", "s", FakeRequest(), Response())
+        assert stores["users"].get_by_email("new@example.com")["role"] == Role.MEMBER.value
+
+
+class TestSignupDefaults:
+    def test_open_signup_is_off_by_default(self):
+        from app.config import Settings
+
+        assert Settings.model_fields["allow_signup"].default is False
+        assert Settings.model_fields["oidc_require_verified_email"].default is True
+
+    @pytest.mark.asyncio
+    async def test_register_is_forbidden_when_signup_disabled(self, stores, monkeypatch):
+        monkeypatch.setattr(auth_api.settings, "allow_signup", False)
+        with pytest.raises(HTTPException) as exc:
+            await auth_api.register(
+                auth_api.RegisterRequest(
+                    email="x@example.com", name="X", password="long-enough-pw"
+                ),
+                FakeRequest(),
+                Response(),
+            )
+        assert exc.value.status_code == 403
